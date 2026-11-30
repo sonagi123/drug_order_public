@@ -176,7 +176,7 @@ function renderCart() {
 function buildMsg(wsId) {
   const m = D.msg[wsId]; if (!m) return '';
   const lines = Object.entries(S.cart).filter(([, c]) => c.ws == wsId && c.packs > 0)
-    .map(([code, c]) => m.line.replaceAll('{주문명}', (byCode[code] || {}).name || code).replaceAll('{통}', c.packs));
+    .map(([code, c]) => m.line.replaceAll('{주문명}', (byCode[code] || {}).name || code).replaceAll('{포장}', (byCode[code] || {}).packLabel || '').replaceAll('{통}', c.packs));
   return `${m.header.trimEnd()}\n\n${lines.length ? lines.join('\n') : '(담긴 약 없음)'}\n${m.footer.replace(/^\n+/, '')}`;
 }
 

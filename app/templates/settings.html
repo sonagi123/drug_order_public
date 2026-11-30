@@ -24,7 +24,7 @@
           </div>
           <p class="muted small" style="margin:0">아래 칸을 비워두면 공통 카톡 문구 틀을 써요.</p>
           <label class="f">머리말 (이 도매상만)<textarea name="header" rows="1">{{ w.header or '' }}</textarea></label>
-          <label class="f">품목 한 줄 (이 도매상만)<input name="line_fmt" value="{{ w.line_fmt or '' }}" placeholder="{주문명} {통}통"></label>
+          <label class="f">품목 한 줄 (이 도매상만)<input name="line_fmt" value="{{ w.line_fmt or '' }}" placeholder="{주문명}({포장}) {통}통"></label>
           <label class="f">맺음말 (이 도매상만)<textarea name="footer" rows="2">{{ w.footer or '' }}</textarea></label>
           <div class="row"><button class="primary">저장</button>
             <button class="danger" formaction="{{ url_for('main.settings_post', action='ws_delete') }}" onclick="return confirm('{{ w.name }}을(를) 삭제할까요? 지난 주문·입고 기록은 남아요.')">삭제</button></div>
@@ -37,7 +37,7 @@
     <form class="card pad" id="msg" method="post" action="{{ url_for('main.settings_post', action='msg') }}" style="display:flex;flex-direction:column;gap:10px">
       <h2>카톡 주문 문구 틀 (공통)</h2>
       <label class="f">머리말 — <code>{병원이름}</code> 자리에 기본값의 병원 이름이 들어가요<textarea name="msg_header" rows="1">{{ s.msg_header }}</textarea></label>
-      <label class="f">품목 한 줄 — {주문명}, {통} 자리에 약 이름과 통수가 들어가요<input name="msg_line" value="{{ s.msg_line }}"></label>
+      <label class="f">품목 한 줄 — {주문명}, {포장}, {통} 자리에 약 이름, 1통 포장(예: 30정), 통수가 들어가요<input name="msg_line" value="{{ s.msg_line }}"></label>
       <label class="f">맺음말<textarea name="msg_footer" rows="3">{{ s.msg_footer }}</textarea></label>
       <div><button class="primary">저장</button></div>
     </form>

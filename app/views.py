@@ -150,7 +150,7 @@ def message_for(ws, lines):
     header = _clinic_fill(ws.get("header") or db.get_setting("msg_header")).rstrip()
     fmt = ws.get("line_fmt") or db.get_setting("msg_line")
     footer = (ws.get("footer") or db.get_setting("msg_footer")).strip("\n")
-    body = "\n".join(fmt.replace("{주문명}", n).replace("{통}", str(p)) for n, p in lines)
+    body = "\n".join(fmt.replace("{주문명}", n).replace("{포장}", k).replace("{통}", str(p)) for n, p, k in lines)
     return f"{header}\n\n{body}\n{footer}"
 
 
@@ -206,14 +206,15 @@ def cart_remove():
 def order_confirm():
     ws_id = int(request.get_json()["ws"])
     ws = db.one("SELECT * FROM wholesalers WHERE id=?", (ws_id,))
-    rows = db.q("""SELECT c.code, c.packs, d.pack, COALESCE(NULLIF(d.order_name,''), d.name) AS oname
+    rows = db.q("""SELECT c.code, c.packs, d.pack, COALESCE(NULLIF(d.pack_label,''), d.pack || COALESCE(d.unit,'정')) AS plabel,
+                          COALESCE(NULLIF(d.order_name,''), d.name) AS oname
                    FROM cart c JOIN drugs d ON d.code=c.code WHERE c.ws_id=? AND c.packs>0 ORDER BY d.maker, d.name""", (ws_id,))
     if not rows:
         return err("장바구니가 비어 있어요.")
     nopack = [r["oname"] for r in rows if not r["pack"]]
     if nopack:
         return err("포장단위가 없는 약이 있어요: " + ", ".join(nopack))
-    message = message_for(dict(ws), [(r["oname"], r["packs"]) for r in rows])
+    message = message_for(dict(ws), [(r["oname"], r["packs"], r["plabel"]) for r in rows])
     conn = db.connect()
     cur = conn.execute("INSERT INTO orders(ws_id, order_date, created_at, message) VALUES (?,?,?,?)",
                        (ws_id, db.today(), db.now(), message))

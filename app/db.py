@@ -150,7 +150,7 @@ DEFAULTS = {
     "clinic_name": "",
     "default_days": "21",
     "msg_header": "안녕하세요, {병원이름} 약품 주문 합니다.",
-    "msg_line": "{주문명} {통}통",
+    "msg_line": "{주문명}({포장}) {통}통",
     "msg_footer": "입니다.\n\n좋은 하루 되세요. 감사합니다.",
     "backup_dir": "",
     "report_pw": "",
@@ -214,6 +214,8 @@ def init():
             conn.execute("INSERT INTO supply_cats(name, sort) VALUES (?, ?)", (n, i))
     for k, v in DEFAULTS.items():
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+    # 2026-11-30: 카톡 품목 줄에 포장(1통에 몇 개) 추가. 예전 기본 문구를 그대로 쓰던 곳만 바꿈
+    conn.execute("UPDATE settings SET value='{주문명}({포장}) {통}통' WHERE key='msg_line' AND value='{주문명} {통}통'")
     # 2026-11-21: 처방발생 통계가 등록수가로 잘못 읽혀 비워진 약 목록(catalog) 이름 복구
     if not conn.execute("SELECT 1 FROM settings WHERE key='fix_catalog_1121'").fetchone():
         conn.execute("""UPDATE catalog SET name=(SELECT name FROM drugs WHERE drugs.code=catalog.code),
