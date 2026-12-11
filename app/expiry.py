@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from flask import render_template, request
 
 from . import calc, db
-from .views import bp, ok, err, wholesalers, unit_prices, price_of
+from .views import bp, ok, err, wholesalers, unit_prices, price_of, staff_list
 
 SOON_DAYS = 90  # 사용기한 몇 일 전부터 보여줄지
 VAR_AIS = ("10", "21")  # 길이가 정해지지 않은 항목: 제조번호, 일련번호
@@ -119,7 +119,7 @@ def norm_exp(v):
     return None
 
 
-def add_boxes(code, boxes, exp_manual, packs, ws_id, receipt_id, src):
+def add_boxes(code, boxes, exp_manual, packs, ws_id, receipt_id, src, staff=None):
     """입고 저장 때: 찍은 상자 + (찍지 않은 나머지 통에 손으로 적은 기한)."""
     d = _drug(code)
     if not d:
@@ -130,14 +130,14 @@ def add_boxes(code, boxes, exp_manual, packs, ws_id, receipt_id, src):
             continue
         if b.get("serial") and db.one("SELECT 1 FROM boxes WHERE gtin=? AND serial=?", (b.get("gtin"), b["serial"])):
             continue
-        db.run("INSERT INTO boxes(code, gtin, exp, lot, serial, qty, pack, ws_id, src, receipt_id, created_at) VALUES (?,?,?,?,?,1,?,?,?,?,?)",
-               (d["code"], b.get("gtin"), b["exp"], b.get("lot"), b.get("serial"), d["pack"], ws_id, src, receipt_id, db.now()))
+        db.run("INSERT INTO boxes(code, gtin, exp, lot, serial, qty, pack, ws_id, src, receipt_id, staff, created_at) VALUES (?,?,?,?,?,1,?,?,?,?,?,?)",
+               (d["code"], b.get("gtin"), b["exp"], b.get("lot"), b.get("serial"), d["pack"], ws_id, src, receipt_id, staff, db.now()))
         n += 1
     rest = packs - n
     exp = norm_exp(exp_manual)
     if rest > 0 and exp:
-        db.run("INSERT INTO boxes(code, exp, qty, pack, ws_id, src, receipt_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
-               (d["code"], exp, rest, d["pack"], ws_id, src, receipt_id, db.now()))
+        db.run("INSERT INTO boxes(code, exp, qty, pack, ws_id, src, receipt_id, staff, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+               (d["code"], exp, rest, d["pack"], ws_id, src, receipt_id, staff, db.now()))
 
 
 # ------------------------------------------------------------------ 임박 계산
@@ -224,9 +224,13 @@ def expiry():
             "clinic": db.get_setting("clinic_name") or ""}
     rows = soon_rows()
     data["alert"] = sum(1 for r in rows if r["state"] != "fine")
-    if t == "shelf":
+    if t == "log":
+        data["log"] = log_rows(request.args.get("p") or "30")
+        data["p"] = request.args.get("p") or "30"
+    elif t == "shelf":
         data["drugs"] = [{"code": r["code"], "name": r["order_name"] or r["name"]} for r in db.q("SELECT code, name, order_name FROM drugs WHERE active=1 AND alias_of IS NULL ORDER BY name")]
         data["shelf"] = shelf_today()
+        data["staff"] = staff_list()
     else:
         data["rows"] = [{k: r[k] for k in ("code", "name", "unit", "psy", "exp", "lot", "ws", "ws_id", "flag", "left", "over",
                                            "finish", "days", "state", "ids", "boxesLeft", "src", "pk", "daily")} for r in rows]
@@ -238,6 +242,48 @@ def expiry():
         data["gone"] = gone
         data["goneMonth"] = sum(g["won"] for g in gone if (g["done_at"] or "")[:7] == db.today()[:7])
     return render_template("expiry.html", data=data)
+
+
+def log_rows(period="30"):
+    """사용기한 기록: 등록한 모든 묶음. 다 쓴 것(추정)·폐기·반품도 상태로 표시."""
+    since = "" if period == "all" else (date.today() - timedelta(days=int(period) if period.isdigit() else 30)).isoformat()
+    alive = set()
+    for r in lots():
+        if r["left"] > 0:
+            alive.update(r["ids"])
+    ws = {w["id"]: w["name"] for w in wholesalers(False)}
+    out = []
+    for b in db.q("""SELECT b.*, COALESCE(NULLIF(d.order_name,''), d.name) AS name FROM boxes b JOIN drugs d ON d.code=b.code
+                     WHERE b.created_at >= ? ORDER BY b.created_at DESC, b.id DESC LIMIT 1000""", (since,)):
+        st = "gone" if b["status"] == "gone" else "ok" if b["id"] in alive else "used"
+        out.append({"id": b["id"], "at": b["created_at"][:10], "staff": b["staff"] or "", "name": b["name"], "exp": b["exp"],
+                    "lot": b["lot"] or "", "qty": b["qty"], "ws_id": b["ws_id"], "ws": ws.get(b["ws_id"]) or "",
+                    "src": b["src"], "state": st, "note": b["note"] or "", "done": (b["done_at"] or "")[:10]})
+    return out
+
+
+@bp.post("/api/expiry/<int:bid>/edit")
+def api_box_edit(bid):
+    """사용기한 정보만 고침(재고 수량은 그대로)."""
+    j = request.get_json() or {}
+    exp = j.get("exp") if re.fullmatch(r"\d{4}-\d\d-\d\d", j.get("exp") or "") else norm_exp(j.get("exp"))
+    if not exp:
+        return err("사용기한을 확인해 주세요. 예: 2811 또는 2028-11-30")
+    try:
+        qty = int(j.get("qty"))
+    except (TypeError, ValueError):
+        return err("통 수는 숫자로 적어주세요.")
+    if qty < 1:
+        return err("통 수는 1 이상이에요. 없애려면 [삭제]를 누르세요.")
+    ws = j.get("ws") or None
+    n = db.run("UPDATE boxes SET exp=?, lot=?, qty=?, ws_id=? WHERE id=?", (exp, (j.get("lot") or "").strip() or None, qty, ws, bid)).rowcount
+    return ok(exp=exp) if n else err("기록을 찾을 수 없어요.")
+
+
+@bp.post("/api/expiry/<int:bid>/delete")
+def api_box_delete(bid):
+    n = db.run("DELETE FROM boxes WHERE id=? AND status='ok'", (bid,)).rowcount
+    return ok() if n else err("폐기·반품으로 처리한 기록은 지울 수 없어요.")
 
 
 def shelf_today():
@@ -297,6 +343,9 @@ def api_barcode_search():
 def api_shelf_add():
     """약품 관리에서 찍은 기존 상자(또는 손으로 적은 것): 사용기한만 등록, 도매상 지정 없음."""
     j = request.get_json() or {}
+    staff = (j.get("staff") or "").strip()
+    if not staff:
+        return err("등록하는 사람을 먼저 골라주세요.")
     d = _drug(j.get("code"))
     exp = j.get("exp") if re.fullmatch(r"\d{4}-\d\d-\d\d", j.get("exp") or "") else norm_exp(j.get("exp"))
     if not d or not exp:
@@ -304,8 +353,8 @@ def api_shelf_add():
     if j.get("serial") and db.one("SELECT 1 FROM boxes WHERE gtin=? AND serial=?", (j.get("gtin"), j["serial"])):
         return err("이미 찍은 상자예요.")
     qty = max(1, int(j.get("qty") or 1))
-    bid = db.run("INSERT INTO boxes(code, gtin, exp, lot, serial, qty, pack, src, created_at) VALUES (?,?,?,?,?,?,?,'shelf',?)",
-                 (d["code"], j.get("gtin"), exp, j.get("lot"), j.get("serial"), qty, d["pack"], db.now())).lastrowid
+    bid = db.run("INSERT INTO boxes(code, gtin, exp, lot, serial, qty, pack, src, staff, created_at) VALUES (?,?,?,?,?,?,?,'shelf',?,?)",
+                 (d["code"], j.get("gtin"), exp, j.get("lot"), j.get("serial"), qty, d["pack"], staff, db.now())).lastrowid
     return ok(id=bid, drug=d, exp=exp)
 
 

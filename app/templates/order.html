@@ -76,7 +76,7 @@ function qtyOf(it) { return S.cart[it.code] ? S.cart[it.code].packs : (S.over[it
 function render() {
   let w = '';
   if (D.notReady) w += `<div class="note">포장단위가 없는 약 ${D.notReady}개는 표에서 바로 입력하면 주문할 수 있어요. 목표 재고가 없는 약은 제안 수량 없이 직접 수량을 정하면 돼요.</div>`;
-  if (D.oldBackorders) w += `<div class="note" style="margin-top:6px">7일 넘은 미송분이 ${D.oldBackorders}건 있어요. <a href="/backorder">미송분 보기</a></div>`;
+  if (D.oldBackorders) w += `<div class="note" style="margin-top:6px">7일 넘은 미송분이 ${D.oldBackorders}건 있어요. <a href="/receive">미송분 보기</a></div>`;
   document.getElementById('warn').innerHTML = w;
 
   const need = i => i.sugg > 0;

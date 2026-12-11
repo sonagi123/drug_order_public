@@ -8,7 +8,6 @@
 </div>
 <div class="tabs">
   <a class="on" href="{{ url_for('main.receive') }}">입고 대기</a>
-  <a href="{{ url_for('main.backorder') }}">미송분{% if data.backorders %} <span class="count">{{ data.backorders }}</span>{% endif %}</a>
   <a href="{{ url_for('main.receive_done') }}">입고 완료</a>
   <a href="{{ url_for('main.receive_export') }}">엑셀 내보내기</a>
 </div>
@@ -39,25 +38,27 @@ function render() {
   document.getElementById('people').innerHTML = peopleHtml(D.staff, S.who, 'pickWho');
   document.getElementById('orders').innerHTML = D.orders.map(o =>
     `<button class="card" style="text-align:left;display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:14px 16px;${S.order === o.id ? 'border:2px solid var(--g)' : ''}" onclick="S.order=${o.id};render()">
-      <span style="font-size:17px;font-weight:700">${esc(o.ws)}</span><span class="muted">${o.date.slice(5).replace('-', '/')} 주문 · ${o.items.length}품목 대기</span></button>`).join('');
+      <span style="font-size:17px;font-weight:700">${esc(o.ws)}${o.items.some(i => i.got) ? ' <span class="tag" style="background:#FFF4E0;color:var(--amb)">일부 입고</span>' : ''}</span><span class="muted">${o.date.slice(5).replace('-', '/')} 주문 · ${o.items.some(i => i.got) ? `${o.items.length}품목 중 <b style="color:var(--ink)">${o.items.filter(i => i.left > 0).length}품목 남음</b>` : o.items.length + '품목 대기'}</span></button>`).join('');
   const o = D.orders.find(x => x.id === S.order);
   const sheet = document.getElementById('sheet');
   if (!o) { sheet.innerHTML = '<div class="pad muted">입고를 기다리는 주문이 없어요. 주문 화면에서 "주문 확정"을 하면 여기에 올라와요.</div>'; return; }
-  const done = o.items.filter(i => S.chk[i.id]).length;
+  const act = o.items.filter(i => i.left > 0), fin = o.items.filter(i => i.left <= 0);
+  const done = act.filter(i => S.chk[i.id]).length;
   let short = 0;
-  const rows = o.items.map(i => {
-    const got = S.got[i.id] ?? i.packs, on = !!S.chk[i.id], diff = on && got !== i.packs;
-    if (on) short += Math.max(0, i.packs - got);
+  const rows = act.map(i => {
+    const got = S.got[i.id] ?? i.left, on = !!S.chk[i.id], diff = on && got !== i.left;
+    if (on) short += Math.max(0, i.left - got);
     return `<div class="item ${diff ? 'diff' : on ? 'done' : ''}">
       <button class="confirm it-btn ${on ? 'on' : ''}" onclick="S.chk[${i.id}]=!S.chk[${i.id}];render()">${CHECK}${on ? '확인됨' : '확인'}</button>
-      <div class="it-name" style="flex:1 1 240px;min-width:0"><div style="font-size:17px;font-weight:500">${esc(i.name)}</div><div class="muted">${esc(i.label)} · 주문 ${i.packs}통</div></div>
+      <div class="it-name" style="flex:1 1 240px;min-width:0"><div style="font-size:17px;font-weight:500">${esc(i.name)}</div><div class="muted">${esc(i.label)} · 주문 ${i.packs}통${i.got ? ` · 지금까지 ${esc(i.hist)} 받음 · <b style="color:var(--amb)">${i.left}통 남음</b>` : ''}</div></div>
       <div class="row it-step" style="gap:8px"><span class="muted">받은 수량</span>
         <span class="step lg"><button aria-label="한 통 줄이기" onclick="setGot(${i.id},${got - 1})">−</button><span class="v">${got}</span><button aria-label="한 통 늘리기" onclick="setGot(${i.id},${got + 1})">+</button></span></div>
-      <button class="del-btn" aria-label="이 품목 삭제" title="이 품목 삭제" onclick="delItem(${i.id})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>
+      ${i.got ? `<button class="danger" onclick="cancelLeft(${i.id})">남은 ${i.left}통 취소</button>` : `<button class="del-btn" aria-label="이 품목 삭제" title="이 품목 삭제" onclick="delItem(${i.id})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button>`}
       ${expRow('i' + i.id, S.box[i.id], S.exp[i.id], `S.exp[${i.id}]=this.value`)}
-      ${got < i.packs ? `<div class="it-note">주문보다 ${i.packs - got}통 적음 → 확인하면 ${i.packs - got}통은 미송분으로 넘어가요</div>` : ''}
+      ${got < i.left ? `<div class="it-note">${i.got ? '남은 것보다' : '주문보다'} ${i.left - got}통 적음 → 확인해도 ${i.left - got}통은 입고 대기에 남아요</div>` : ''}
     </div>`;
-  }).join('');
+  }).join('') + fin.map(i => `<div class="item" style="opacity:.65"><span class="tag">${i.cancelled && !i.got ? '취소' : '다 받음'}</span>
+      <div class="grow">${esc(i.name)} <span class="muted small">주문 ${i.packs}통${i.hist ? ' · ' + esc(i.hist) : ''}${i.cancelled ? ` · ${i.cancelled}통 취소` : ''}</span></div></div>`).join('');
   const extras = S.extras.map((e, k) => `<div class="item done"><span class="tag new">주문 외</span><div class="grow">${esc(e.name)}</div>
       <span class="step lg"><button onclick="S.extras[${k}].packs=Math.max(1,S.extras[${k}].packs-1);render()">−</button><span class="v">${e.packs}</span><button onclick="S.extras[${k}].packs++;render()">+</button></span>
       <button onclick="S.extras.splice(${k},1);render()" aria-label="빼기">${XMARK}</button>
@@ -65,14 +66,20 @@ function render() {
       ${expRow('e' + k, e.boxes, e.exp, `S.extras[${k}].exp=this.value`)}</div>`).join('');
   sheet.innerHTML = `<div class="row between sheet-head" style="padding:14px 18px;border-bottom:1px solid var(--line);background:#F8FAF9">
       <div><b>${esc(o.ws)}</b> · ${o.date.slice(5).replace('-', '/')} 주문분 · 입고일 <input type="date" id="rdate" value="${D.today}" style="padding:6px 8px"></div>
-      <div class="row"><b style="color:var(--g)">${done} / ${o.items.length} 확인</b><button class="outline" onclick="checkAll()">${CHECK}일괄 확인</button>
+      <div class="row"><b style="color:var(--g)">${done} / ${act.length} 확인</b><button class="outline" onclick="checkAll()">${CHECK}일괄 확인</button>
         <button class="del-btn wide" onclick="delOrder(${o.id})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>주문 삭제</button></div></div>
     ${rows}${extras}
     <div class="row between savebar" style="padding:16px 18px;border-top:1px solid var(--line);background:#F8FAF9">
       <div class="row"><button class="dashed big" onclick="addExtra()">+ <span class="hide-m">주문에 없던 </span>약 추가</button></div>
       <button class="primary big" onclick="save()">입고 확인 완료${S.who ? ' (' + esc(S.who) + ')' : ''}</button>
     </div>
-    ${short ? `<div class="note" style="margin:0 18px 16px">덜 들어온 ${short}통은 저장하면 미송분으로 넘어가요.</div>` : ''}`;
+    ${short ? `<div class="note" style="margin:0 18px 16px">덜 들어온 ${short}통은 저장해도 입고 대기에 남아요. 안 올 약이면 [남은 ○통 취소]를 누르세요.</div>` : ''}`;
+}
+async function cancelLeft(id) {
+  const o = D.orders.find(x => x.id === S.order), it = o.items.find(i => i.id === id);
+  if (!confirm(`'${it.name}' 남은 ${it.left}통을 취소할까요?\n\n잘못 눌렀으면 30일 안에 입고 완료에서 되돌릴 수 있어요.`)) return;
+  const j = await post('/api/backorder/cancel', { id });
+  if (j.ok) { toast('취소했어요.'); setTimeout(() => location.reload(), 700); }
 }
 async function delItem(id) {
   const o = D.orders.find(x => x.id === S.order), it = o.items.find(i => i.id === id);
@@ -92,7 +99,7 @@ async function delOrder(oid) {
   toast('주문을 삭제했어요.'); render();
 }
 function setGot(id, v) { S.got[id] = Math.max(0, v); S.chk[id] = true; render(); }
-function checkAll() { D.orders.find(x => x.id === S.order).items.forEach(i => S.chk[i.id] = true); render(); }
+function checkAll() { D.orders.find(x => x.id === S.order).items.filter(i => i.left > 0).forEach(i => S.chk[i.id] = true); render(); }
 function addExtra() {
   const q = prompt('들어온 약 이름 일부를 입력하세요 (예: 콘서타)');
   if (!q) return;
@@ -108,11 +115,11 @@ function addExtra() {
 async function save() {
   if (!S.who) { toast('체크하는 사람을 먼저 골라주세요.'); return; }
   const o = D.orders.find(x => x.id === S.order);
-  const items = o.items.filter(i => S.chk[i.id]).map(i => ({ id: i.id, packs: S.got[i.id] ?? i.packs, boxes: S.box[i.id] || [], exp: S.exp[i.id] || '' }));
+  const items = o.items.filter(i => S.chk[i.id] && i.left > 0).map(i => ({ id: i.id, packs: S.got[i.id] ?? i.left, boxes: S.box[i.id] || [], exp: S.exp[i.id] || '' }));
   if (!items.length && !S.extras.length) { toast('확인한 품목이 없어요.'); return; }
   const j = await post('/api/receive', { staff: S.who, date: document.getElementById('rdate').value, items,
     extras: S.extras.map(e => ({ code: e.code, packs: e.packs, ws: e.ws || o.wsId, boxes: e.boxes || [], exp: e.exp || '' })) });
-  if (j.ok) { toast(`저장했어요.${j.short ? ` 덜 들어온 ${j.short}통은 미송분으로 넘어갔어요.` : ''}`); setTimeout(() => location.reload(), 1200); }
+  if (j.ok) { toast(`저장했어요.${j.short ? ` 덜 들어온 ${j.short}통은 입고 대기에 남아 있어요.` : ''}`); setTimeout(() => location.reload(), 1200); }
 }
 // 사용기한: 찍은 상자는 기한별로 묶어 보여주고, 찍지 않은 통은 손으로 적는 칸
 function expRow(key, boxes, exp, oninput) {
@@ -133,11 +140,11 @@ window.onBarcode = async raw => {
   if (!d) return;
   const box = { gtin: p.gtin, exp: p.exp, lot: p.lot, serial: p.serial };
   const warn = p.exp ? '' : ' · <b>사용기한을 못 읽었어요</b>';
-  const it = o.items.find(i => i.code === d.code || i.root === d.code);
+  const it = o.items.find(i => i.left > 0 && (i.code === d.code || i.root === d.code));
   if (it) {
     (S.box[it.id] = S.box[it.id] || []).push(box);
     S.got[it.id] = S.box[it.id].length; S.chk[it.id] = true; render();
-    scanPop(`<b>${esc(it.name)}</b> +1통 (${S.got[it.id]}/${it.packs}) · ${fmtExp(p.exp)}${warn}`, p.exp ? 'ok' : 'warn', () => {
+    scanPop(`<b>${esc(it.name)}</b> +1통 (${S.got[it.id]}/${it.left}) · ${fmtExp(p.exp)}${warn}`, p.exp ? 'ok' : 'warn', () => {
       S.box[it.id].pop(); S.got[it.id] = S.box[it.id].length; if (!S.got[it.id]) { delete S.got[it.id]; S.chk[it.id] = false; } render();
     });
     return;

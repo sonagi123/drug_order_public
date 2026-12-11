@@ -4,7 +4,6 @@
 <h1>입고 체크</h1>
 <div class="tabs">
   <a href="{{ url_for('main.receive') }}">입고 대기{% if data.waiting %} <span class="count gray">{{ data.waiting }}</span>{% endif %}</a>
-  <a href="{{ url_for('main.backorder') }}">미송분{% if data.backorders %} <span class="count">{{ data.backorders }}</span>{% endif %}</a>
   <a class="on" href="{{ url_for('main.receive_done') }}">입고 완료</a>
   <a href="{{ url_for('main.receive_export') }}">엑셀 내보내기</a>
 </div>
@@ -20,14 +19,14 @@
   <div class="dn-row dn-th" id="heads"></div>
   <div id="list"></div>
 </section>
-<p class="muted small">모든 품목을 확인한 주문의 약이 입고일 순으로 나와요. 제목(입고일·도매상·약 이름·주문·받음)을 누르면 정렬돼요. 미송이 남은 약은 주황색, 늦게 들어온 약은 들어온 날짜가 같이 나와요.</p>
+<p class="muted small">모든 품목이 다 들어왔거나 취소된 주문의 약이 입고일 순으로 나와요. 제목(입고일·도매상·약 이름·주문·받음)을 누르면 정렬돼요. 늦게 들어온 약은 들어온 날짜가 같이 나와요. 받은 수량(✎)을 눌러 고칠 수 있고, 취소한 수량은 30일 안에 되돌릴 수 있어요.</p>
 {% endblock %}
 {% block script %}
 <script>
 const D = {{ data|tojson }};
-const S = { ws: 'all', q: '', key: 'date', dir: -1 };
+const S = { ws: 'all', q: '', key: 'date', dir: -1, edit: null };
 const md = d => d ? `${+d.slice(5, 7)}/${+d.slice(8)}(${'일월화수목금토'[new Date(d + 'T00:00:00').getDay()]})` : '';
-const COLS = [['date', '입고일'], ['ws', '도매상'], ['name', '약 이름'], ['packs', '주문', 'r'], ['got', '받음', 'r'], [null, '미송', 'r'], [null, '확인', 'hide-m'], [null, '', '']];
+const COLS = [['date', '입고일'], ['ws', '도매상'], ['name', '약 이름'], ['packs', '주문', 'r'], ['got', '받음', 'r'], [null, '취소', 'r'], [null, '확인', 'hide-m'], [null, '', '']];
 const GET = { date: i => (i.recv || i.order) + i.order, ws: i => i.ws, name: i => i.name, packs: i => i.packs, got: i => i.got };
 function sortCol(k) {
   if (S.key === k) S.dir = -S.dir; else { S.key = k; S.dir = k === 'date' || k === 'got' || k === 'packs' ? -1 : 1; }
@@ -47,18 +46,33 @@ function render() {
   document.getElementById('list').innerHTML = v.length ? v.map(i => {
     let note = '-';
     if (i.left) note = `<span style="color:var(--amb);font-weight:700">${i.left}통 대기</span>`;
-    else if (i.cancelled) note = `<span class="muted">${i.cancelled}통 취소</span>`;
+    else if (i.cancelled) note = `<span class="muted">${i.cancelled}통 취소</span>${i.undoBy ? `<button class="outline" style="min-height:34px;padding:0 8px;font-size:13px;display:block;margin-left:auto;margin-top:4px" onclick="uncancel(${i.id})">되돌리기</button><span class="muted" style="display:block;font-size:12px">${md(i.undoBy)}까지</span>` : ''}`;
     else if (i.late) note = `<span style="color:var(--g)">${md(i.late)} 옴</span>`;
     const d = i.recv ? md(i.recv) : '<span class="muted">미입고</span>';
     const same = S.key === 'date' && prev === (i.recv || i.order); prev = i.recv || i.order;
     return `<div class="dn-row${i.left ? ' dn-left' : ''}${same ? '' : ' dn-first'}">
       <span class="small" style="${same ? 'color:transparent' : ''}">${d}</span>
       <span class="small">${esc(i.ws)}</span>
-      <span>${esc(i.name)}<span class="muted small" style="display:block">${md(i.order)} 주문</span></span>
-      <span class="r">${i.packs}통</span><span class="r"><b>${i.got}통</b></span>
+      <span>${esc(i.name)}<span class="muted small" style="display:block">${md(i.order)} 주문</span>${i.exp.length ? `<span style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px">${i.exp.map(([e, n]) => `<span class="exp-chip">${fmtExp(e)} × ${n}</span>`).join('')}</span>` : ''}</span>
+      <span class="r">${i.packs}통</span><span class="r">${S.edit === i.id
+        ? `<input id="qe" type="number" min="0" max="${i.packs - i.cancelled}" value="${i.got}" style="width:64px;text-align:right" aria-label="받은 수량"> <button class="primary" style="min-height:36px;padding:0 10px" onclick="saveQty(${i.id})">저장</button> <button style="min-height:36px;padding:0 8px" onclick="S.edit=null;render()">그만두기</button>`
+        : `<button class="outline" style="min-height:36px;padding:0 10px;font-weight:700" title="받은 수량 고치기" onclick="S.edit=${i.id};render();document.getElementById('qe').select()">${i.got}통 ✎</button>`}</span>
       <span class="r small">${note}</span><span class="small muted hide-m">${esc(i.staff)}</span>
       <button class="del-btn" aria-label="입고 기록 삭제" title="입고 기록 삭제" onclick="delRow(${i.id})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button></div>`;
   }).join('') : '<div class="pad muted">이 달에 입고 완료된 약이 없어요.</div>';
+}
+async function saveQty(id) {
+  const i = D.items.find(x => x.id === id), v = +document.getElementById('qe').value;
+  if (v === i.got) { S.edit = null; render(); return; }
+  if (v < i.got && !confirm(`받은 수량을 ${i.got}통 → ${v}통으로 줄일까요?\n\n줄인 ${i.got - v}통은 입고 대기에 다시 떠요. 바코드로 찍은 사용기한도 최근 상자부터 빠져요.`)) return;
+  const j = await post(`/api/receive/item/${id}/qty`, { packs: v });
+  if (j.ok) { toast('고쳤어요.'); setTimeout(() => location.reload(), 600); }
+}
+async function uncancel(id) {
+  const i = D.items.find(x => x.id === id);
+  if (!confirm(`'${i.name}' 취소한 ${i.cancelled}통을 되돌릴까요?\n\n다시 입고 대기에 떠요.`)) return;
+  const j = await post('/api/backorder/uncancel', { id });
+  if (j.ok) { toast('되돌렸어요. 입고 대기에서 확인하세요.'); setTimeout(() => location.reload(), 800); }
 }
 async function delRow(id) {
   const i = D.items.find(x => x.id === id);

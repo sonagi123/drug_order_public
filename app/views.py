@@ -276,17 +276,23 @@ def _left_sql():
 
 @bp.route("/receive")
 def receive():
-    rows = db.q("""SELECT oi.id, oi.order_id, oi.code, oi.packs, oi.pack, o.order_date, o.ws_id, w.name AS ws,
-                     COALESCE(NULLIF(d.order_name,''), d.name) AS name, d.pack_label, d.unit, COALESCE(d.alias_of, d.code) AS root
+    """입고 대기: 아직 다 들어오지 않은(취소도 안 된) 품목이 하나라도 있는 주문. 일부만 들어온 주문도 여기 남음."""
+    rows = db.q(f"""SELECT oi.id, oi.order_id, oi.code, oi.packs, oi.pack, oi.cancelled, o.order_date, o.ws_id, w.name AS ws,
+                     COALESCE(NULLIF(d.order_name,''), d.name) AS name, d.pack_label, d.unit, COALESCE(d.alias_of, d.code) AS root,
+                     COALESCE((SELECT SUM(packs) FROM receipts WHERE item_id=oi.id),0) AS got,
+                     (SELECT GROUP_CONCAT(substr(date,6) || ' ' || packs || '통', ', ') FROM receipts WHERE item_id=oi.id) AS hist
                     FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN wholesalers w ON w.id=o.ws_id
                     JOIN drugs d ON d.code=oi.code
-                    WHERE oi.checked=0 ORDER BY o.order_date, o.id, d.maker, d.name""")
+                    WHERE oi.order_id IN (SELECT oi.order_id FROM order_items oi WHERE {_left_sql()} > 0)
+                    ORDER BY o.order_date, o.id, d.maker, d.name""")
     orders = {}
     for r in rows:
         o = orders.setdefault(r["order_id"], {"id": r["order_id"], "ws": r["ws"], "wsId": r["ws_id"],
                                               "date": r["order_date"], "items": []})
         o["items"].append({"id": r["id"], "code": r["code"], "root": r["root"], "name": r["name"], "packs": r["packs"],
-                           "pack": r["pack"], "label": r["pack_label"] or f"{r['pack']}{r['unit']}"})
+                           "pack": r["pack"], "label": r["pack_label"] or f"{r['pack']}{r['unit']}",
+                           "got": r["got"], "cancelled": r["cancelled"], "left": max(0, r["packs"] - r["cancelled"] - r["got"]),
+                           "hist": (r["hist"] or "").replace("-", "/")})
     recent = db.q("""SELECT r.date, r.staff, w.name AS ws, COUNT(*) AS n, SUM(r.item_id IS NULL) AS extra
                      FROM receipts r LEFT JOIN wholesalers w ON w.id=r.ws_id
                      GROUP BY r.date, r.staff, r.ws_id ORDER BY r.date DESC, MAX(r.id) DESC LIMIT 12""")
@@ -303,11 +309,11 @@ def receive():
 def receive_done():
     """입고 완료: 모든 품목을 확인한 주문 (미송이 남았으면 표시)."""
     month = request.args.get("m") or db.today()[:7]
-    months = [r["m"] for r in db.q("""SELECT DISTINCT substr(o.order_date,1,7) AS m FROM orders o
-        WHERE NOT EXISTS (SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.checked=0) ORDER BY m DESC""")]
+    months = [r["m"] for r in db.q(f"""SELECT DISTINCT substr(o.order_date,1,7) AS m FROM orders o
+        WHERE NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND {_left_sql()} > 0) ORDER BY m DESC""")]
     if month not in months and months:
         months.append(month); months.sort(reverse=True)
-    rows = db.q("""SELECT o.id AS oid, o.order_date, w.name AS ws, oi.id, oi.packs, oi.cancelled,
+    rows = db.q(f"""SELECT o.id AS oid, o.order_date, w.name AS ws, oi.id, oi.packs, oi.cancelled, oi.cancelled_at,
                      COALESCE(NULLIF(d.order_name,''), d.name) AS name,
                      COALESCE((SELECT SUM(packs) FROM receipts WHERE item_id=oi.id),0) AS got,
                      (SELECT MIN(date) FROM receipts WHERE item_id=oi.id) AS first_date,
@@ -316,15 +322,19 @@ def receive_done():
                     FROM orders o JOIN wholesalers w ON w.id=o.ws_id JOIN order_items oi ON oi.order_id=o.id
                     JOIN drugs d ON d.code=oi.code
                     WHERE substr(o.order_date,1,7)=?
-                      AND NOT EXISTS (SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.checked=0)
+                      AND NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND {_left_sql()} > 0)
                     ORDER BY o.order_date DESC, o.id DESC, d.maker, d.name""", (month,))
     items = []
     for r in rows:
         items.append({"id": r["id"], "ws": r["ws"], "order": r["order_date"], "recv": r["first_date"], "late": r["last_date"] if r["first_date"] != r["last_date"] else None,
                       "name": r["name"], "packs": r["packs"], "got": r["got"], "cancelled": r["cancelled"],
-                      "left": max(0, r["packs"] - r["cancelled"] - r["got"]), "staff": r["staff"] or ""})
-    bo = db.one(f"SELECT COUNT(*) AS n FROM order_items oi WHERE oi.checked=1 AND {_left_sql()} > 0")["n"]
-    waiting = db.one("SELECT COUNT(DISTINCT order_id) AS n FROM order_items WHERE checked=0")["n"]
+                      "left": max(0, r["packs"] - r["cancelled"] - r["got"]), "staff": r["staff"] or "",
+                      "exp": [[e["exp"], e["n"]] for e in db.q("""SELECT b.exp, SUM(b.qty) AS n FROM boxes b JOIN receipts rc ON rc.id=b.receipt_id
+                                                                  WHERE rc.item_id=? GROUP BY b.exp ORDER BY b.exp""", (r["id"],))],
+                      "undoBy": ((date.fromisoformat(r["cancelled_at"][:10]) + timedelta(days=30)).isoformat()
+                                 if r["cancelled"] and r["cancelled_at"] and (date.today() - date.fromisoformat(r["cancelled_at"][:10])).days <= 30 else None)})
+    bo = 0
+    waiting = db.one(f"SELECT COUNT(DISTINCT oi.order_id) AS n FROM order_items oi WHERE {_left_sql()} > 0")["n"]
     return render_template("receive_done.html", data={"items": items, "month": month, "today": db.today(), "months": months or [month],
                                                        "backorders": bo, "waiting": waiting})
 
@@ -341,15 +351,19 @@ def receive_save():
     n = short = 0
     for it in j.get("items", []):
         oi = db.one("SELECT oi.*, o.ws_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.id=?", (it["id"],))
-        if not oi or oi["checked"]:
+        if not oi:
+            continue
+        left = oi["packs"] - oi["cancelled"] - (db.one("SELECT COALESCE(SUM(packs),0) AS g FROM receipts WHERE item_id=?", (oi["id"],))["g"])
+        if left <= 0:
             continue
         got = max(0, int(it["packs"]))
         if got:
-            rid = conn.execute("""INSERT INTO receipts(item_id, code, ws_id, packs, pack, date, staff, created_at)
-                            VALUES (?,?,?,?,?,?,?,?)""", (oi["id"], oi["code"], oi["ws_id"], got, oi["pack"], day, staff, db.now())).lastrowid
-            expiry.add_boxes(oi["code"], it.get("boxes"), it.get("exp"), got, oi["ws_id"], rid, "in")
+            rid = conn.execute("""INSERT INTO receipts(item_id, code, ws_id, packs, pack, date, staff, note, created_at)
+                            VALUES (?,?,?,?,?,?,?,?,?)""", (oi["id"], oi["code"], oi["ws_id"], got, oi["pack"], day, staff,
+                                                            "미송 입고" if oi["checked"] else None, db.now())).lastrowid
+            expiry.add_boxes(oi["code"], it.get("boxes"), it.get("exp"), got, oi["ws_id"], rid, "in", staff)
         conn.execute("UPDATE order_items SET checked=1 WHERE id=?", (oi["id"],))
-        short += max(0, oi["packs"] - got)
+        short += max(0, left - got)
         n += 1
     for ex in j.get("extras", []):
         g = db.one("SELECT pack FROM drugs WHERE code=?", (ex["code"],))
@@ -358,7 +372,7 @@ def receive_save():
         rid = conn.execute("""INSERT INTO receipts(item_id, code, ws_id, packs, pack, date, staff, note, created_at)
                         VALUES (NULL,?,?,?,?,?,?,'주문 외 입고',?)""",
                      (ex["code"], ex.get("ws"), int(ex["packs"]), g["pack"] or 1, day, staff, db.now())).lastrowid
-        expiry.add_boxes(ex["code"], ex.get("boxes"), ex.get("exp"), int(ex["packs"]), ex.get("ws"), rid, "in")
+        expiry.add_boxes(ex["code"], ex.get("boxes"), ex.get("exp"), int(ex["packs"]), ex.get("ws"), rid, "in", staff)
         n += 1
     conn.commit()
     return ok(count=n, short=short)
@@ -366,19 +380,8 @@ def receive_save():
 
 @bp.route("/backorder")
 def backorder():
-    rows = db.q(f"""SELECT oi.id, oi.packs, oi.pack, o.order_date, w.name AS ws, w.id AS ws_id,
-                     COALESCE(NULLIF(d.order_name,''), d.name) AS name, d.pack_label, d.unit,
-                     COALESCE((SELECT SUM(packs) FROM receipts WHERE item_id=oi.id),0) AS got, oi.cancelled
-                    FROM order_items oi JOIN orders o ON o.id=oi.order_id JOIN wholesalers w ON w.id=o.ws_id
-                    JOIN drugs d ON d.code=oi.code
-                    WHERE oi.checked=1 AND {_left_sql()} > 0 ORDER BY o.order_date, d.name""")
-    today = date.today()
-    items = [{"id": r["id"], "name": r["name"], "ws": r["ws"], "date": r["order_date"],
-              "age": (today - date.fromisoformat(r["order_date"])).days, "ordered": r["packs"], "got": r["got"],
-              "left": r["packs"] - r["got"] - r["cancelled"], "label": r["pack_label"] or f"{r['pack']}{r['unit']}"}
-             for r in rows]
-    return render_template("backorder.html", data={"items": items, "staff": staff_list(),
-                                                   "ws": [w["name"] for w in wholesalers(False)], "today": db.today()})
+    """예전 미송분 화면: 이제 입고 대기에 합쳐짐."""
+    return redirect(url_for("main.receive"))
 
 
 @bp.post("/api/backorder/confirm")
@@ -400,7 +403,7 @@ def backorder_confirm():
                             VALUES (?,?,?,?,?,?,?,'미송 입고',?)""",
                          (oi["id"], oi["code"], oi["ws_id"], got, oi["pack"], j.get("date") or db.today(), staff, db.now())).lastrowid
             from . import expiry
-            expiry.add_boxes(oi["code"], [], it.get("exp"), got, oi["ws_id"], rid, "in")
+            expiry.add_boxes(oi["code"], [], it.get("exp"), got, oi["ws_id"], rid, "in", staff)
             n += 1
     conn.commit()
     return ok(count=n)
@@ -412,7 +415,65 @@ def backorder_cancel():
     oi = db.one(f"SELECT oi.*, {_left_sql()} AS left FROM order_items oi WHERE oi.id=?", (iid,))
     if not oi or oi["left"] <= 0:
         return err("이미 처리된 품목이에요.")
-    db.run("UPDATE order_items SET cancelled = cancelled + ? WHERE id=?", (oi["left"], iid))
+    db.run("UPDATE order_items SET cancelled = cancelled + ?, cancelled_at=?, checked=1 WHERE id=?", (oi["left"], db.now(), iid))
+    return ok()
+
+
+@bp.post("/api/backorder/uncancel")
+def backorder_uncancel():
+    """취소한 날부터 30일 안이면 취소를 되돌려 다시 입고 대기로."""
+    oi = db.one("SELECT * FROM order_items WHERE id=?", (int(request.get_json()["id"]),))
+    if not oi or not oi["cancelled"] or not oi["cancelled_at"]:
+        return err("되돌릴 취소가 없어요.")
+    if (date.today() - date.fromisoformat(oi["cancelled_at"][:10])).days > 30:
+        return err("취소한 지 30일이 지나 되돌릴 수 없어요.")
+    db.run("UPDATE order_items SET cancelled=0, cancelled_at=NULL WHERE id=?", (oi["id"],))
+    return ok()
+
+
+@bp.post("/api/receive/item/<int:iid>/qty")
+def receive_item_qty(iid):
+    """입고 완료에서 받은 수량 고치기. 줄이면 최근 입고 기록부터 빼고(찍은 사용기한도 최근 상자부터), 모자란 만큼 입고 대기로."""
+    oi = db.one("SELECT * FROM order_items WHERE id=?", (iid,))
+    if not oi:
+        return err("품목을 찾을 수 없어요.")
+    try:
+        want = int(request.get_json()["packs"])
+    except (KeyError, TypeError, ValueError):
+        return err("수량을 숫자로 적어주세요.")
+    if want < 0 or want > oi["packs"] - oi["cancelled"]:
+        return err(f"0~{oi['packs'] - oi['cancelled']}통 사이로 적어주세요.")
+    recs = db.q("SELECT * FROM receipts WHERE item_id=? ORDER BY id DESC", (iid,))
+    have = sum(r["packs"] for r in recs)
+    if want == have:
+        return ok()
+    if want > have:
+        if not recs:
+            return err("입고 기록이 없는 품목은 입고 대기에서 받아 주세요.")
+        db.run("UPDATE receipts SET packs=packs+? WHERE id=?", (want - have, recs[0]["id"]))
+        return ok()
+    cut = have - want
+    for r in recs:
+        if cut <= 0:
+            break
+        take = min(cut, r["packs"])
+        keep = r["packs"] - take
+        if keep:
+            db.run("UPDATE receipts SET packs=? WHERE id=?", (keep, r["id"]))
+        else:
+            db.run("DELETE FROM receipts WHERE id=?", (r["id"],))
+        # 이 입고로 기록된 사용기한도 최근 상자부터 맞춤
+        n = sum(b["qty"] for b in db.q("SELECT qty FROM boxes WHERE receipt_id=?", (r["id"],)))
+        for b in db.q("SELECT id, qty FROM boxes WHERE receipt_id=? ORDER BY id DESC", (r["id"],)):
+            if n <= keep:
+                break
+            d = min(b["qty"], n - keep)
+            if d >= b["qty"]:
+                db.run("DELETE FROM boxes WHERE id=?", (b["id"],))
+            else:
+                db.run("UPDATE boxes SET qty=qty-? WHERE id=?", (d, b["id"]))
+            n -= d
+        cut -= take
     return ok()
 
 

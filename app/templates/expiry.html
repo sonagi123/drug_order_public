@@ -3,19 +3,21 @@
 {% block body %}
 <div>
   <h1>약품 관리</h1>
-  <p class="sub">{% if data.t == 'shelf' %}약장에 있는 <b>뜯지 않은 상자</b>를 바코드로 찍으면 <b>사용기한만</b> 등록돼요. 재고 수량은 바뀌지 않고 도매상은 "지정 없음"이에요. 하루에 다 안 해도 되고, 찍는 즉시 저장돼요.
+  <p class="sub">{% if data.t == 'log' %}입고 체크와 약장 등록에서 적은 사용기한이 모두 나와요. 직원 누구나 [수정]·[삭제]할 수 있어요. 여기서 고치는 건 <b>사용기한 정보만</b>이고 재고 수량은 그대로예요(받은 수량은 입고 체크 → 입고 완료에서).
+  {% elif data.t == 'shelf' %}약장에 있는 <b>뜯지 않은 상자</b>를 바코드로 찍으면 <b>사용기한만</b> 등록돼요. 재고 수량은 바뀌지 않고 도매상은 "지정 없음"이에요. 하루에 다 안 해도 되고, 찍는 즉시 저장돼요.
   {% else %}사용기한 <b>{{ (data.soonDays / 30)|int }}개월 전</b>부터 보여요. 먼저 들어온 상자부터 쓴다고 보고 묶음마다 얼마나 남았는지 추정해요. 지금 쓰는 속도로 <b>기한 전에 다 쓸 약은 회색</b>으로만 둬요.{% endif %}</p>
 </div>
 <div class="tabs">
   <a href="{{ url_for('main.drugs') }}">약 정보 편집</a>
   <a href="{{ url_for('main.drugs') }}#stock">재고 일괄 입력 (통/정)</a>
   <a class="{{ 'on' if data.t == 'shelf' }}" href="?t=shelf">바코드로 사용기한 등록</a>
-  <a class="{{ 'on' if data.t != 'shelf' }}" href="?t=soon">사용기한 임박{% if data.alert %} <span class="count">{{ data.alert }}</span>{% endif %}</a>
+  <a class="{{ 'on' if data.t == 'log' }}" href="?t=log">사용기한 기록</a>
+  <a class="{{ 'on' if data.t not in ('shelf', 'log') }}" href="?t=soon">사용기한 임박{% if data.alert %} <span class="count">{{ data.alert }}</span>{% endif %}</a>
 </div>
 
 {% if data.t == 'shelf' %}
 <section class="card pad" style="display:flex;flex-direction:column;gap:10px">
-  <div class="row" style="gap:10px"><b style="font-size:17px">상자 바코드를 찍으세요</b><span class="muted small">이 화면이 열려 있으면 어디를 누르지 않아도 돼요</span></div>
+  <div class="row" style="gap:10px;flex-wrap:wrap"><b style="font-size:17px">상자 바코드를 찍으세요</b><span class="muted small">이 화면이 열려 있으면 어디를 누르지 않아도 돼요</span><span class="grow"></span><span class="muted small">등록하는 사람</span><span class="row" id="people" style="gap:6px"></span></div>
   <form class="row" style="gap:8px;flex-wrap:wrap" onsubmit="event.preventDefault();manual()">
     <span class="muted small">바코드가 없거나 안 읽히면</span>
     <input list="dl" id="mName" placeholder="약 이름" aria-label="약 이름" style="flex:1 1 220px">
@@ -29,6 +31,17 @@
   <div class="row between pad" style="padding:12px 18px;border-bottom:1px solid var(--line)"><h2>오늘 등록한 상자</h2><span class="muted" id="sum"></span></div>
   <div class="scroll"><table style="min-width:720px"><thead><tr><th>약</th><th>사용기한별</th><th class="r">등록한 양</th><th class="r">앱 추정 재고</th><th></th></tr></thead><tbody id="shelf"></tbody></table></div>
 </section>
+{% elif data.t == 'log' %}
+<div class="row" style="gap:8px;flex-wrap:wrap">
+  <input type="search" id="lq" placeholder="약 이름으로 찾기" oninput="L.q=this.value.trim();drawLog()" style="min-width:240px">
+  {% for k, l in [('30', '최근 30일'), ('90', '3개월'), ('all', '전체')] %}<a class="chip {{ 'on' if data.p == k }}" href="?t=log&p={{ k }}">{{ l }}</a>{% endfor %}
+  <span style="width:1px;height:24px;background:var(--line)"></span>
+  <span class="row" id="srcf" style="gap:6px"></span>
+  <label class="row small" style="gap:6px;margin-left:auto"><input type="checkbox" id="lall" onchange="L.all=this.checked;drawLog()"> 다 쓴 것·폐기한 것도 보기</label>
+</div>
+<section class="card" style="overflow:hidden"><div class="scroll"><table style="min-width:1000px">
+  <thead><tr><th>등록일</th><th>약</th><th>사용기한</th><th>제조번호</th><th class="r">통</th><th>도매상</th><th>어디서</th><th></th></tr></thead>
+  <tbody id="log"></tbody></table></div></section>
 {% else %}
 <div class="row" style="gap:6px" id="chips"></div>
 <section class="card" style="overflow:hidden">
@@ -50,7 +63,46 @@
 <script>
 const D = {{ data|tojson }};
 const md = s => s ? `${+s.slice(5, 7)}/${+s.slice(8, 10)}` : '';
-{% if data.t == 'shelf' %}
+{% if data.t == 'log' %}
+const L = { q: '', src: 'all', all: false, edit: null };
+const SRC = { in: '입고 체크', shelf: '약장 등록' };
+function drawLog() {
+  document.getElementById('srcf').innerHTML = [['all', '모두'], ['in', '입고 체크'], ['shelf', '약장 등록']]
+    .map(([k, l]) => `<button class="chip ${L.src === k ? 'on' : ''}" onclick="L.src='${k}';drawLog()">${l}</button>`).join('');
+  const v = D.log.filter(r => (L.all || r.state === 'ok') && (L.src === 'all' || r.src === L.src) && (!L.q || r.name.toLowerCase().includes(L.q.toLowerCase())));
+  document.getElementById('log').innerHTML = v.map(r => {
+    const st = r.state === 'gone' ? `<div class="small" style="color:var(--red)">${esc(r.note)} ${md(r.done)}</div>` : r.state === 'used' ? '<div class="small muted">다 씀 (추정)</div>' : '';
+    const gray = r.state === 'ok' ? '' : 'color:var(--mut)';
+    if (L.edit === r.id) return `<tr style="background:#F2F8F5"><td>${md(r.at)}<div class="small muted">${esc(r.staff || '—')}</div></td><td style="font-weight:700">${esc(r.name)}</td>
+      <td><input id="e_exp" value="${r.exp.replace(/-/g, '.')}" style="width:120px" aria-label="사용기한"></td><td><input id="e_lot" value="${esc(r.lot)}" style="width:100px" aria-label="제조번호"></td>
+      <td class="r"><input id="e_qty" type="number" min="1" value="${r.qty}" style="width:64px;text-align:right" aria-label="통 수"></td>
+      <td><select id="e_ws" aria-label="도매상"><option value="">지정 없음</option>${D.ws.map(w => `<option value="${w.id}" ${w.id === r.ws_id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></td>
+      <td><span class="tag">${SRC[r.src] || ''}</span></td>
+      <td class="r" style="white-space:nowrap"><button class="primary" onclick="saveBox(${r.id})">저장</button> <button onclick="L.edit=null;drawLog()">그만두기</button></td></tr>`;
+    return `<tr style="${gray}"><td>${md(r.at)}<div class="small muted">${esc(r.staff || '—')}</div></td><td style="font-weight:700">${esc(r.name)}</td>
+      <td>${fmtExp(r.exp)}${st}</td><td>${esc(r.lot) || '<span class="muted">-</span>'}</td><td class="r">${r.qty}통</td><td>${esc(r.ws) || '<span class="muted">지정 없음</span>'}</td>
+      <td><span class="tag">${SRC[r.src] || ''}</span></td>
+      <td class="r" style="white-space:nowrap">${r.state === 'gone' ? '' : `<button onclick="L.edit=${r.id};drawLog()">수정</button> <button class="danger" onclick="delBox(${r.id})">삭제</button>`}</td></tr>`;
+  }).join('') || '<tr><td colspan="8" class="muted">이 기간에 등록한 사용기한이 없어요.</td></tr>';
+}
+async function saveBox(id) {
+  const j = await post(`/api/expiry/${id}/edit`, { exp: document.getElementById('e_exp').value, lot: document.getElementById('e_lot').value,
+    qty: document.getElementById('e_qty').value, ws: +document.getElementById('e_ws').value || null });
+  if (!j.ok) return;
+  const r = D.log.find(x => x.id === id); r.exp = j.exp; r.lot = document.getElementById('e_lot').value.trim(); r.qty = +document.getElementById('e_qty').value;
+  r.ws_id = +document.getElementById('e_ws').value || null; r.ws = (D.ws.find(w => w.id === r.ws_id) || {}).name || '';
+  L.edit = null; toast('고쳤어요.'); drawLog();
+}
+async function delBox(id) {
+  const r = D.log.find(x => x.id === id);
+  if (!confirm(`${r.name} ${fmtExp(r.exp)} ${r.qty}통 사용기한 기록을 지울까요?\n\n재고 수량은 그대로예요. 잘못 찍은 바코드를 지울 때 쓰세요.`)) return;
+  const j = await post(`/api/expiry/${id}/delete`, {}); if (j.ok) { D.log = D.log.filter(x => x.id !== id); toast('지웠어요.'); drawLog(); }
+}
+drawLog();
+{% elif data.t == 'shelf' %}
+function pickWho(n) { D.who = n; saveStaff(n); drawWho(); }
+function drawWho() { document.getElementById('people').innerHTML = peopleHtml(D.staff, D.who, 'pickWho'); }
+D.who = savedStaff(); drawWho();
 function drawShelf(rows) {
   D.shelf = rows;
   const n = rows.reduce((a, r) => a + r.boxes, 0);
@@ -64,7 +116,8 @@ function drawShelf(rows) {
   }).join('') || '<tr><td colspan="5" class="muted">아직 없어요. 약장의 상자를 찍어 보세요.</td></tr>';
 }
 async function addShelf(body, label) {
-  const j = await post('/api/expiry/shelf', body);
+  if (!D.who) { scanPop('등록하는 사람을 먼저 골라주세요 (오른쪽 위 이름).', 'err'); return false; }
+  const j = await post('/api/expiry/shelf', { ...body, staff: D.who });
   if (!j.ok) return false;
   scanPop(`<b>${esc(j.drug.name)}</b> ${label} · ${fmtExp(j.exp)} 등록`, 'ok', async () => {
     const u = await post(`/api/expiry/${j.id}/undo`); if (u.ok) refresh();

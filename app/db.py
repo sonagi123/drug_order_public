@@ -193,6 +193,12 @@ def init():
     cols = {r[1] for r in conn.execute("PRAGMA table_info(drugs)")}
     if "alias_of" not in cols:  # 예전 DB 업그레이드
         conn.execute("ALTER TABLE drugs ADD COLUMN alias_of TEXT")
+    oicols = {r[1] for r in conn.execute("PRAGMA table_info(order_items)")}
+    if "cancelled_at" not in oicols:  # 미송 취소 되돌리기(30일)용
+        conn.execute("ALTER TABLE order_items ADD COLUMN cancelled_at TEXT")
+    bcols = {r[1] for r in conn.execute("PRAGMA table_info(boxes)")}
+    if "staff" not in bcols:  # 사용기한을 누가 등록했는지
+        conn.execute("ALTER TABLE boxes ADD COLUMN staff TEXT")
     scols = {r[1] for r in conn.execute("PRAGMA table_info(staff)")}
     for col, typ in (("leave_base", "TEXT"), ("leave_days", "REAL")):  # 연차 기준일, 1년 연차 일수
         if col not in scols:

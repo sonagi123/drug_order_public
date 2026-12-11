@@ -5,7 +5,6 @@
 <h1>입고 체크</h1>
 <div class="tabs">
   <a href="{{ url_for('main.receive') }}">입고 대기</a>
-  <a href="{{ url_for('main.backorder') }}">미송분{% if data.backorders %} <span class="count">{{ data.backorders }}</span>{% endif %}</a>
   <a href="{{ url_for('main.receive_done') }}">입고 완료</a>
   <a class="on" href="{{ url_for('main.receive_export') }}">엑셀 내보내기</a>
 </div>
