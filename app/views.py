@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import socket
 import threading
@@ -158,7 +159,7 @@ def message_for(ws, lines):
 def order():
     from . import expiry
     rows = calc.drug_rows()
-    cart = {r["code"]: dict(r) for r in db.q("SELECT * FROM cart")}
+    cart = [dict(r) for r in db.q("SELECT * FROM cart")]
     items = []
     for r in rows:
         items.append({
@@ -183,22 +184,57 @@ def order():
                      "footer": w["footer"] or db.get_setting("msg_footer")} for w in wss}
     return render_template("order.html", data={
         "items": items, "cart": cart, "ws": wss, "msg": msg, "lastEnd": last_end, "estDays": est_days,
-        "notReady": not_ready, "oldBackorders": old_bo, "expAlert": expiry.alert_count()})
+        "notReady": not_ready, "oldBackorders": old_bo, "expAlert": expiry.alert_count(),
+        "ratio": json.loads(db.get_setting("split_ratio") or "null")})
 
 
 @bp.post("/api/cart")
 def cart_set():
+    """items: [{code, ws, packs, from?}]. from이 있으면 그 도매상에서 옮겨 옴(이미 담긴 같은 약과 합침)."""
     j = request.get_json()
-    adds = j.get("items", [])
-    for it in adds:
-        db.run("INSERT INTO cart(code, ws_id, packs) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET ws_id=excluded.ws_id, packs=excluded.packs",
-               (it["code"], int(it["ws"]), max(0, int(it["packs"]))))
-    return ok()
+    conn = db.connect()
+    for it in j.get("items", []):
+        code, ws, packs = it["code"], int(it["ws"]), max(0, int(it["packs"]))
+        frm = it.get("from")
+        if frm is not None and int(frm) != ws:
+            conn.execute("DELETE FROM cart WHERE code=? AND ws_id=?", (code, int(frm)))
+            conn.execute("INSERT INTO cart(code, ws_id, packs) VALUES (?,?,?) ON CONFLICT(code, ws_id) DO UPDATE SET packs=packs+excluded.packs",
+                         (code, ws, packs))
+        else:
+            conn.execute("INSERT INTO cart(code, ws_id, packs) VALUES (?,?,?) ON CONFLICT(code, ws_id) DO UPDATE SET packs=excluded.packs",
+                         (code, ws, packs))
+        if it.get("pref"):  # 다음 주문부터도 이 도매상으로
+            conn.execute("UPDATE drugs SET pref_ws=? WHERE code=?", (ws, code))
+    conn.commit()
+    return ok(cart=[dict(r) for r in db.q("SELECT * FROM cart")])
+
+
+@bp.post("/api/cart/split")
+def cart_split():
+    """한 약을 여러 도매상에 나눠 담기. splits: [{code, parts: [{ws, packs}]}], ratio: 기억할 비율(선택)."""
+    j = request.get_json()
+    conn = db.connect()
+    for sp in j.get("splits", []):
+        parts = [(int(p["ws"]), max(0, int(p["packs"]))) for p in sp.get("parts", []) if p.get("ws")]
+        if not parts or len({w for w, _ in parts}) != len(parts):
+            return err("같은 도매상이 두 번 들어갔어요.")
+        conn.execute("DELETE FROM cart WHERE code=?", (sp["code"],))
+        for w, n in parts:
+            if n > 0:
+                conn.execute("INSERT INTO cart(code, ws_id, packs) VALUES (?,?,?)", (sp["code"], w, n))
+    if j.get("ratio"):
+        conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('split_ratio', ?)", (json.dumps(j["ratio"]),))
+    conn.commit()
+    return ok(cart=[dict(r) for r in db.q("SELECT * FROM cart")])
 
 
 @bp.post("/api/cart/remove")
 def cart_remove():
-    db.run("DELETE FROM cart WHERE code=?", (request.get_json()["code"],))
+    j = request.get_json()
+    if j.get("ws") is not None:
+        db.run("DELETE FROM cart WHERE code=? AND ws_id=?", (j["code"], int(j["ws"])))
+    else:
+        db.run("DELETE FROM cart WHERE code=?", (j["code"],))
     return ok()
 
 

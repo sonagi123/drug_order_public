@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 
 CREATE TABLE IF NOT EXISTS cart (
-  code TEXT PRIMARY KEY, ws_id INTEGER NOT NULL, packs INTEGER NOT NULL
+  code TEXT NOT NULL, ws_id INTEGER NOT NULL, packs INTEGER NOT NULL, PRIMARY KEY (code, ws_id)
 );
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -193,6 +193,12 @@ def init():
     cols = {r[1] for r in conn.execute("PRAGMA table_info(drugs)")}
     if "alias_of" not in cols:  # 예전 DB 업그레이드
         conn.execute("ALTER TABLE drugs ADD COLUMN alias_of TEXT")
+    # 2026-12: 한 약을 여러 도매상에 나눠 담을 수 있게 장바구니 키를 (약, 도매상)으로
+    if [r[1] for r in conn.execute("PRAGMA table_info(cart)") if r[5]] == ["code"]:
+        conn.executescript("""
+            CREATE TABLE cart_new (code TEXT NOT NULL, ws_id INTEGER NOT NULL, packs INTEGER NOT NULL, PRIMARY KEY (code, ws_id));
+            INSERT INTO cart_new SELECT code, ws_id, packs FROM cart;
+            DROP TABLE cart; ALTER TABLE cart_new RENAME TO cart;""")
     oicols = {r[1] for r in conn.execute("PRAGMA table_info(order_items)")}
     if "cancelled_at" not in oicols:  # 미송 취소 되돌리기(30일)용
         conn.execute("ALTER TABLE order_items ADD COLUMN cancelled_at TEXT")
