@@ -224,8 +224,10 @@ function clearStock() {
   S.stock = {}; S.sdate = TODAY; dropDraft(); render();
 }
 window.addEventListener('beforeunload', e => {
-  if (Object.values(S.stock).some(filled)) { e.preventDefault(); e.returnValue = ''; }
+  if (!S.selfReload && Object.values(S.stock).some(filled)) { e.preventDefault(); e.returnValue = ''; }
 });
+// 앱이 스스로 새로고침할 때는 묻지 않음: 입력 중인 재고 값은 임시 저장돼 있다가 다시 불러와짐
+function reloadPage() { if (Object.values(S.stock).some(filled)) saveDraft(); S.selfReload = true; location.reload(); }
 async function saveStock() {
   const items = [];
   const bad = [];
@@ -241,7 +243,7 @@ async function saveStock() {
   if (!items.length) { toast('입력한 재고가 없어요.'); return; }
   if (!confirm(`${items.length}개 약의 재고를 ${S.sdate === TODAY ? '오늘' : sdateLabel(S.sdate)} 진료 마감 기준으로 맞출까요?`)) return;
   const j = await post('/api/drugs/stock_bulk', { items, date: S.sdate });
-  if (j.ok) { toast(`${j.count}개 약의 재고를 저장했어요.`); S.stock = {}; dropDraft(); setTimeout(() => location.reload(), 800); }
+  if (j.ok) { toast(`${j.count}개 약의 재고를 저장했어요.`); S.stock = {}; dropDraft(); setTimeout(() => reloadPage(), 800); }
 }
 function pass(r) {
   const t = (document.getElementById('find').value || '').trim();
@@ -324,7 +326,7 @@ async function save(code, body) {
   const j = await post('/api/drug/' + encodeURIComponent(code), body);
   if (!j.ok) return;
   toast('저장했어요.');
-  if ('target' in body || 'pack' in body || 'active' in body) { setTimeout(() => location.reload(), 400); return; }
+  if ('target' in body || 'pack' in body || 'active' in body) { setTimeout(() => reloadPage(), 400); return; }
   const r = row(code);
   if ('order_name' in body) r.orderName = body.order_name;
   if ('pref_ws' in body) r.pref = body.pref_ws ? +body.pref_ws : null;
@@ -335,14 +337,14 @@ async function save(code, body) {
 async function applyAll() {
   if (!confirm('목표가 비어 있는 약에 제안값을 넣을까요? (포장단위가 있고 사용 기록이 있는 약만)')) return;
   const j = await post('/api/drugs/apply_suggest');
-  if (j.ok) { toast(`${j.count}개 약에 목표를 넣었어요.`); setTimeout(() => location.reload(), 700); }
+  if (j.ok) { toast(`${j.count}개 약에 목표를 넣었어요.`); setTimeout(() => reloadPage(), 700); }
 }
 async function bulkPack() {
   const j = await post('/api/drugs/bulk_pack', { text: document.getElementById('bulkText').value });
   if (!j.ok) return;
   document.getElementById('bulkText').value = j.missing.join('\n');
   document.getElementById('bulkRes').textContent = `${j.done.length}개 넣었어요.` + (j.missing.length ? ` 못 찾은 ${j.missing.length}줄은 칸에 남겨뒀어요 — 이름을 고쳐 다시 눌러주세요.` : '');
-  if (j.done.length && !j.missing.length) setTimeout(() => location.reload(), 1200);
+  if (j.done.length && !j.missing.length) setTimeout(() => reloadPage(), 1200);
 }
 // 새 약 추가
 function openAdd() { document.getElementById('add').style.display = 'block'; renderAddTabs(); document.getElementById('q').focus(); }
@@ -366,13 +368,13 @@ function searchCat() {
 }
 async function addCat(code) {
   const j = await post('/api/drugs/add', { catalog: code });
-  if (j.ok) { toast('추가했어요. 포장단위와 목표를 입력하세요.'); setTimeout(() => { location.hash = ''; location.reload(); }, 700); }
+  if (j.ok) { toast('추가했어요. 포장단위와 목표를 입력하세요.'); setTimeout(() => { location.hash = ''; reloadPage(); }, 700); }
 }
 async function addManual() {
   const g = id => document.getElementById(id).value;
   const j = await post('/api/drugs/add', { name: g('m_name'), maker: g('m_maker'), orderName: g('m_order'), pack: g('m_pack'),
     target: g('m_target'), insured: g('m_ins'), price: g('m_price'), pref: g('m_pref'), psy: document.getElementById('m_psy').checked });
-  if (j.ok) { toast('추가했어요.'); setTimeout(() => { location.hash = ''; location.reload(); }, 700); }
+  if (j.ok) { toast('추가했어요.'); setTimeout(() => { location.hash = ''; reloadPage(); }, 700); }
 }
 if (loadDraft() && !MOBILE) setTimeout(() => toast('저장하지 않은 재고 입력값을 다시 불러왔어요.'), 300);
 // 시작 도우미에서 넘어올 때: #f=pack (필터), #stock (재고 일괄 입력)
