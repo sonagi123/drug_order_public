@@ -382,6 +382,10 @@ def receive_save():
     staff = (j.get("staff") or "").strip()
     if not staff:
         return err("체크하는 사람을 골라주세요.")
+    for it in j.get("items", []):  # 화면을 연 뒤 이미 저장됐으면(두 번 누름, 다른 PC) 아무것도 쓰지 않음
+        r = db.one(f"SELECT {_left_sql()} AS n FROM order_items oi WHERE oi.id=?", (it["id"],))
+        if r and "left" in it and int(it["left"]) != r["n"]:
+            return err("이미 저장된 입고예요. 화면을 새로고침한 뒤 남은 수량을 확인해 주세요.")
     day = j.get("date") or db.today()
     conn = db.connect()
     n = short = 0

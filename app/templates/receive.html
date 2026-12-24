@@ -113,13 +113,16 @@ function addExtra() {
   S.extras.push({ code: pick.code, name: pick.name, packs: 1 }); render();
 }
 async function save() {
+  if (S.saving) return;  // 저장 중·새로고침 전에 또 눌러도 한 번만 저장
   if (!S.who) { toast('체크하는 사람을 먼저 골라주세요.'); return; }
   const o = D.orders.find(x => x.id === S.order);
-  const items = o.items.filter(i => S.chk[i.id] && i.left > 0).map(i => ({ id: i.id, packs: S.got[i.id] ?? i.left, boxes: S.box[i.id] || [], exp: S.exp[i.id] || '' }));
+  const items = o.items.filter(i => S.chk[i.id] && i.left > 0).map(i => ({ id: i.id, left: i.left, packs: S.got[i.id] ?? i.left, boxes: S.box[i.id] || [], exp: S.exp[i.id] || '' }));
   if (!items.length && !S.extras.length) { toast('확인한 품목이 없어요.'); return; }
+  S.saving = true;
   const j = await post('/api/receive', { staff: S.who, date: document.getElementById('rdate').value, items,
-    extras: S.extras.map(e => ({ code: e.code, packs: e.packs, ws: e.ws || o.wsId, boxes: e.boxes || [], exp: e.exp || '' })) });
+    extras: S.extras.map(e => ({ code: e.code, packs: e.packs, ws: e.ws || o.wsId, boxes: e.boxes || [], exp: e.exp || '' })) }).catch(() => { toast('서버에 연결하지 못했어요.'); return {}; });
   if (j.ok) { toast(`저장했어요.${j.short ? ` 덜 들어온 ${j.short}통은 입고 대기에 남아 있어요.` : ''}`); setTimeout(() => location.reload(), 1200); }
+  else S.saving = false;
 }
 // 사용기한: 찍은 상자는 기한별로 묶어 보여주고, 찍지 않은 통은 손으로 적는 칸
 function expRow(key, boxes, exp, oninput) {
