@@ -38,6 +38,7 @@
       <button class="wrap-btn" onclick="setCheckedWs()">체크한 약 모두 이 도매상으로 바꾸기</button>
       <label class="row small" style="gap:6px"><input type="checkbox" id="prefToo"> 다음 주문부터도 이 도매상으로 <span class="muted">(기본 도매상 바꾸기)</span></label>
       <button class="primary big fin-btn" onclick="addToCart()"><span>장바구니에 담기</span><span class="fin-sub">도매상별로 자동 분류</span></button>
+      <button class="outline" id="selSplit" onclick="splitChecked()" style="font-weight:700" disabled>체크한 약 비율로 나눠 담기</button>
     </div>
     <div class="row between" style="padding:14px 18px 0"><h2>도매상 장바구니</h2><span class="muted" id="cartTotal"></span></div>
     <div class="tabs" id="cartTabs" style="padding:0 10px"></div>
@@ -132,6 +133,7 @@ function render() {
 
   const selItems = Object.keys(S.sel).filter(k => S.sel[k]).map(k => byCode[k]);
   document.getElementById('selCount').textContent = selItems.length;
+  const sb = document.getElementById('selSplit'), sn = selItems.filter(i => qtyOf(i) > 0).length; sb.disabled = !sn; sb.textContent = sn ? `체크한 ${sn}품목 비율로 나눠 담기` : '체크한 약 비율로 나눠 담기';
   const grp = {};
   selItems.forEach(i => { const w = rowWs(i); const n = w ? wsName(w) : wsName(S.pick) + '(안 고름)'; grp[n] = (grp[n] || 0) + 1; });
   document.getElementById('selSummary').innerHTML = selItems.length ? '담으면 → ' + Object.entries(grp).map(([n, c]) => `<b style="color:var(--ink)">${esc(n)} ${c}</b>`).join(' · ') : '표에서 약을 체크하고, 약마다 담을 도매상을 고르세요.';
@@ -206,21 +208,26 @@ async function saveSplit() {
 function multiBar() {
   const keys = Object.keys(S.csel).filter(k => S.csel[k] && S.cart[k]);
   const packs = keys.reduce((a, k) => a + S.cart[k].packs, 0);
-  return `<div style="border-top:2px solid var(--g);background:#F7FBF9;margin:8px -18px 0;padding:12px 18px;display:flex;flex-direction:column;gap:8px">
-    <b>${keys.length ? `${keys.length}품목 골랐어요 · ${packs}통` : '옮기거나 나눌 약을 체크하세요'}</b>
-    <div class="row" style="gap:6px;flex-wrap:nowrap"><select id="mvTo" style="flex:1;min-width:0" aria-label="옮길 도매상">${D.ws.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select><span>(으)로</span>
-      <button class="primary" ${keys.length ? '' : 'disabled'} onclick="moveCart(${esc(JSON.stringify(keys))}, document.getElementById('mvTo').value, document.getElementById('mvPref').checked)">옮기기</button></div>
-    <label class="row small" style="gap:6px"><input type="checkbox" id="mvPref"> 다음 주문부터도 이 도매상으로 <span class="muted">(약의 기본 도매상 바꾸기)</span></label>
-    <span class="muted small">체크하지 않으면 이번 주문만 옮겨요.</span>
-    <button class="outline" ${keys.length ? '' : 'disabled'} onclick="openRatio(${esc(JSON.stringify(keys))})" style="font-weight:700">고른 ${keys.length}품목 비율로 나누기 →</button></div>`;
+  return `<div style="border-top:2px solid var(--g);background:#F7FBF9;margin:0 -18px -18px;padding:12px 18px;display:flex;flex-direction:column;gap:8px">
+    <b>${keys.length ? `${keys.length}품목 골랐어요 · ${packs}통` : '나누거나 옮길 약을 체크하세요'}</b>
+    <button class="primary big" ${keys.length ? '' : 'disabled'} onclick="openRatio(${esc(JSON.stringify(keys))})">비율로 한꺼번에 나누기</button>
+    <div class="row" style="gap:6px;flex-wrap:nowrap"><select id="mvTo" style="flex:1;min-width:0" aria-label="옮길 도매상">${D.ws.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select><span class="small" style="white-space:nowrap">(으)로 전부</span>
+      <button ${keys.length ? '' : 'disabled'} style="white-space:nowrap" onclick="moveCart(${esc(JSON.stringify(keys))}, document.getElementById('mvTo').value, document.getElementById('mvPref').checked)">옮기기</button></div>
+    <label class="row small" style="gap:6px"><input type="checkbox" id="mvPref"> 옮길 때 다음 주문부터도 이 도매상으로</label></div>`;
 }
 function openRatio(keys) {
-  const codes = [...new Set(keys.map(k => S.cart[k].code))];
-  const first = S.cart[keys[0]].ws, r = (D.ratio || []).filter(x => D.ws.find(w => w.id == x.ws));
+  openRatioCodes([...new Set(keys.map(k => S.cart[k].code))], S.cart[keys[0]].ws);
+}
+function splitChecked() {
+  const codes = Object.keys(S.sel).filter(k => S.sel[k] && qtyOf(byCode[k]) > 0);
+  openRatioCodes(codes, rowWs(byCode[codes[0]]) || S.pick);
+}
+function openRatioCodes(codes, first) {
+  const r = (D.ratio || []).filter(x => x.pct > 0 && D.ws.find(w => w.id == x.ws));
   S.ratio = { codes, rows: r.length >= 2 ? r.map(x => ({ ws: +x.ws, pct: x.pct })) : savedRatio(first), adj: {}, editing: null };
   drawRatio();
 }
-function ratioTotal(code) { return cartOf(code).reduce((a, [, x]) => a + x.packs, 0); }
+function ratioTotal(code) { return qtyOf(byCode[code]); }
 function ratioParts(code) {
   const R = S.ratio, a = R.adj[code];
   if (a) return R.rows.map(x => a[x.ws] || 0);
@@ -268,11 +275,12 @@ async function applyRatio() {
   if (!j.ok) return;
   D.ratio = ratio; setCart(j.cart);
   toast(`${R.codes.length}품목을 나눠 담았어요.`);
+  R.codes.forEach(c => delete S.sel[c]);
   S.ratio = null; S.multi = false; S.csel = {}; S.tab = 'all'; drawRatio(); render();
 }
 function multiToggle() {
   if (!Object.keys(S.cart).length) return '';
-  if (!S.multi) return `<div class="row" style="padding:8px 0 0;justify-content:flex-end"><button style="min-height:34px;padding:0 10px;font-size:13px" onclick="S.multi=true;S.split=null;S.csel={};renderCart()">여러 개 고르기</button></div>`;
+  if (!S.multi) return `<div class="row" style="padding:8px 0 0;justify-content:flex-end"><button style="min-height:34px;padding:0 10px;font-size:13px" onclick="S.multi=true;S.split=null;S.csel={};renderCart()">☑ 체크해서 나누기 · 옮기기</button></div>`;
   const vis = Object.keys(S.cart).filter(k => S.tab === 'all' || S.cart[k].ws == S.tab), allOn = vis.length && vis.every(k => S.csel[k]);
   return `<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line2)"><label class="row small" style="gap:6px"><input type="checkbox" ${allOn ? 'checked' : ''} onchange="${esc(JSON.stringify(vis))}.forEach(k=>S.csel[k]=this.checked);renderCart()" style="width:20px;height:20px"> 모두 고르기</label>
     <button style="min-height:34px;padding:0 10px;font-size:13px" onclick="S.multi=false;S.csel={};renderCart()">고르기 끝내기</button></div>`;
@@ -286,7 +294,7 @@ function renderCart() {
     D.ws.map(w => `<button class="${S.tab == w.id ? 'on' : ''}" onclick="S.tab=${w.id};renderCart()">${esc(w.name)} ${inCart(w.id).length}</button>`).join('');
   const live = all.filter(([, c]) => c.packs > 0);
   const nws = new Set(live.map(([, c]) => String(c.ws))).size;
-  document.getElementById('finBox').innerHTML = live.length
+  document.getElementById('finBox').innerHTML = S.multi && all.length ? multiBar() : live.length
     ? `<button class="primary big fin-btn" onclick="openSheet()"><span>다 담았어요 · 카톡 주문서 만들기</span><span class="fin-sub">${nws}곳 · ${live.length}품목</span></button>`
     : '';
   if (S.tab === 'all') {
@@ -295,7 +303,7 @@ function renderCart() {
       ? multiToggle() + `<div class="row" style="padding:10px 0;gap:6px">${groups.map(([w, l]) => `<button class="chip" onclick="S.tab=${w.id};renderCart()">${esc(w.name)} <b>${l.length}품목</b> · ${packs(l)}통 →</button>`).join('')}</div>` +
         groups.map(([w, l]) => `<div class="row between" style="padding:12px 0 4px;border-bottom:2px solid var(--line)">
             <b>${esc(w.name)}</b><span class="muted small">${l.length}품목 · ${packs(l)}통 · <a href="#" onclick="S.tab=${w.id};renderCart();return false">이 도매상만 보기</a></span></div>` +
-          l.map(([k, c]) => cartItemHtml(k, c, w.id)).join('')).join('') + (S.multi ? multiBar() : '')
+          l.map(([k, c]) => cartItemHtml(k, c, w.id)).join('')).join('')
       : '<p class="muted" style="margin:14px 0">아직 담긴 약이 없어요. 왼쪽에서 약을 골라 담아주세요.</p>';
     return;
   }
@@ -305,7 +313,7 @@ function renderCart() {
       <span class="muted small" style="white-space:nowrap">이 장바구니 전체를</span>
       <select id="moveAllTo" style="padding:6px 8px">${others.map(w => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>
       <span class="muted small">(으)로</span><button style="min-height:36px;padding:6px 10px;font-size:13px" onclick="moveCart(null, document.getElementById('moveAllTo').value)">옮기기</button></div>` : '';
-  document.getElementById('cartItems').innerHTML = multiToggle() + (S.multi ? '' : moveAll) + (list.length ? list.map(([k, c]) => cartItemHtml(k, c, S.tab)).join('') + (S.multi ? multiBar() : '')
+  document.getElementById('cartItems').innerHTML = multiToggle() + (S.multi ? '' : moveAll) + (list.length ? list.map(([k, c]) => cartItemHtml(k, c, S.tab)).join('')
     : '<p class="muted" style="margin:14px 0">이 도매상 장바구니는 비어 있어요.</p>');
 }
 
