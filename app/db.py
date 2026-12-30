@@ -68,6 +68,12 @@ CREATE TABLE IF NOT EXISTS usage (
   PRIMARY KEY (import_id, code)
 );
 
+-- 처방 통계 되돌리기: 통계 파일을 반영하기 직전 상태(압축). kind: import | cancel(되돌리기 취소용)
+CREATE TABLE IF NOT EXISTS usage_snaps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at TEXT, start TEXT, end TEXT, filename TEXT,
+  n INTEGER, replaced TEXT, undone INTEGER DEFAULT 0, old INTEGER DEFAULT 0, data BLOB NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cart (
   code TEXT NOT NULL, ws_id INTEGER NOT NULL, packs INTEGER NOT NULL, PRIMARY KEY (code, ws_id)
 );
@@ -164,6 +170,7 @@ DEFAULTS = {
     "auto_update": "1",       # 밤에 새 버전이 있으면 자동 업데이트 (설정에서 끌 수 있음)
     "auto_update_day": "",    # 마지막으로 확인한 날 (하루 한 번)
     "auto_update_msg": "",    # 마지막 자동 확인 결과 (설정 화면에 표시)
+    "min_unit": "0.5",   # 재고·사용량을 적는 최소 단위: 1 / 0.5 / 0.25
     "psy_mode": "excel",  # 향정 재고: manual(향정 관리 기록) / excel(처방 통계)
 }
 
@@ -224,6 +231,11 @@ def init():
     if not conn.execute("SELECT 1 FROM supply_cats").fetchone():
         for i, n in enumerate(("간식·탕비실", "사무용품", "위생·청소", "진료 소모품")):
             conn.execute("INSERT INTO supply_cats(name, sort) VALUES (?, ?)", (n, i))
+    # 최소 단위가 아직 없으면: 이미 0.25처럼 적어 온 병원은 막히지 않게 0.25로
+    if not conn.execute("SELECT 1 FROM settings WHERE key='min_unit'").fetchone():
+        fine = conn.execute("""SELECT 1 FROM (SELECT qty FROM psy_usage UNION ALL SELECT qty FROM counts)
+                               WHERE ABS(qty*2-ROUND(qty*2))>0.000001 LIMIT 1""").fetchone()
+        conn.execute("INSERT INTO settings(key, value) VALUES ('min_unit', ?)", ("0.25" if fine else "0.5",))
     for k, v in DEFAULTS.items():
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
     # 2026-11-30: 카톡 품목 줄에 포장(1통에 몇 개) 추가. 예전 기본 문구를 그대로 쓰던 곳만 바꿈

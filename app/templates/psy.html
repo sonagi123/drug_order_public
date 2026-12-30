@@ -88,7 +88,7 @@ function left(r) {
 }
 function rowHtml(r) {
   const u = num(S.v[r.code]), l = left(r);
-  const diff = XL && !D.xlAvg && r.xl != null && u != null && Math.abs(u - r.xl) >= 0.5;
+  const diff = XL && !D.xlAvg && r.xl != null && u != null && Math.abs(u - r.xl) >= Math.min(D.unitMin, 0.5) - 1e-9;
   const odd = (r.pack && l != null && (l < r.pack || (!XL && u != null && r.usual > 0 && u > r.usual * 2))) || diff;
   const cls = r.baseToday ? '' : odd ? 'warn' : u != null ? 'done' : '';
   const inp = r.baseToday

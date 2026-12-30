@@ -93,6 +93,9 @@ def restore_from(path_or_bytes):
         src.backup(dst)
     src.close()
     os.remove(tmp)
+    db.init()  # 예전 버전에서 만든 백업이면 새 표·칸을 채움
+    from . import undo
+    undo.backfill()
 
 
 def start_scheduler():

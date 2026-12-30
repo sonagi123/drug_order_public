@@ -9,6 +9,8 @@ from . import db
 def create_app():
     app = Flask(__name__)
     db.init()
+    from . import undo
+    undo.backfill()
     key_path = os.path.join(db.DATA_DIR, "secret.key")
     if not os.path.exists(key_path):
         with open(key_path, "w") as f:

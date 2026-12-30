@@ -187,7 +187,7 @@ async function quickStock(box) {
   const pv = (box.querySelector('.qp') || {}).value || '', uv = box.querySelector('.qu').value || '';
   if (!pv.trim() && !uv.trim()) return;
   const num = x => x.trim() ? +x.replace(/,/g, '').trim() : 0;
-  const q = Math.round((num(pv) * (r.pack || 0) + num(uv)) * 100) / 100;  // 반알(0.5) 그대로
+  const q = Math.round((num(pv) * (r.pack || 0) + num(uv)) * 1000) / 1000;  // 반알·1/4알 그대로
   if (isNaN(q) || q < 0) { toast('숫자만 적어주세요. 예: 3통 + 20'); return; }
   box.dataset.busy = '1';
   const j = await post('/api/drug/' + encodeURIComponent(code) + '/stock', { qty: q });
@@ -237,7 +237,7 @@ async function saveStock() {
     const num = x => blank(x) ? 0 : +String(x).replace(/,/g, '').trim();
     const p = r.pack ? num(v.p) : 0, u = num(v.u);
     if (isNaN(p) || isNaN(u) || p < 0 || u < 0) { bad.push(r.name); continue; }
-    items.push({ code, qty: Math.round((p * (r.pack || 0) + u) * 100) / 100 });  // 반알(0.5) 그대로
+    items.push({ code, qty: Math.round((p * (r.pack || 0) + u) * 1000) / 1000 });  // 반알·1/4알 그대로
   }
   if (bad.length) { toast('숫자가 아닌 칸이 있어요: ' + bad.slice(0, 3).join(', ')); return; }
   if (!items.length) { toast('입력한 재고가 없어요.'); return; }

@@ -136,6 +136,8 @@ def import_stats(data, filename, start, end, replace=False, rows=None, made_at=N
         if n not in idx:
             raise ValueError(f"'{n}' 열이 없어요.")
     conn = db.connect()
+    from .undo import snapshot
+    snapshot(conn, start, end, filename, 0, overl)  # 되돌리기용: 바꾸기 직전 상태
     for o in overl:
         conn.execute("DELETE FROM usage WHERE import_id=?", (o["id"],))
         conn.execute("DELETE FROM usage_imports WHERE id=?", (o["id"],))
@@ -188,6 +190,7 @@ def import_stats(data, filename, start, end, replace=False, rows=None, made_at=N
         conn.execute("INSERT INTO usage(import_id, code, qty, price, amount, patients) VALUES (?,?,?,?,?,?)",
                       (iid, code, a["qty"], a["price"], a["amount"], a["patients"]))
         count += 1
+    conn.execute("UPDATE usage_snaps SET n=? WHERE id=(SELECT MAX(id) FROM usage_snaps)", (count,))
     conn.commit()
     from .calc import merge_duplicates
     merge_duplicates()

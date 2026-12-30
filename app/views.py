@@ -10,7 +10,7 @@ from flask import (Blueprint, flash, jsonify, redirect, render_template, request
                    url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import autoimport, calc, db, importers, maint
+from . import autoimport, calc, db, importers, maint, undo
 
 bp = Blueprint("main", __name__)
 REPORT_TIMEOUT = 30 * 60
@@ -644,7 +644,7 @@ def psy():
             "baseQty": g["base_qty"] if based_today else None,
             "week": [hist.get(w) for w in week],
             "now": calc.psy_balance(code, day, g["base_qty"], g["base_date"], st=ST),
-            "xl": None if manual else (round(calc.stats_used(ST, code, prev_day, day), 1) if D0 in ST["day_import"] else None),
+            "xl": None if manual else (round(calc.stats_used(ST, code, prev_day, day), 2) if D0 in ST["day_import"] else None),
         })
     rows.sort(key=lambda r: r["name"])
     staff = [r["name"] for r in db.q("SELECT name FROM staff ORDER BY id")]
@@ -657,7 +657,7 @@ def psy():
         im = db.one("SELECT start, end FROM usage_imports WHERE id=?", (ST["day_import"][D0],))
         xl_avg = bool(im and im["start"] != im["end"])
     return render_template("psy.html", data={"day": day, "today": db.today(), "rows": rows, "staff": staff,
-                                             "mode": "manual" if manual else "excel", "cmp": cmp, "xlAvg": xl_avg,
+                                             "mode": "manual" if manual else "excel", "unitMin": float(db.get_setting("min_unit") or 0.5), "cmp": cmp, "xlAvg": xl_avg,
                                              "week": week, "first": first, "monthStart": db.today()[:8] + "01"})
 
 
@@ -733,9 +733,16 @@ def api_psy_save():
         try:
             q = float(str(v).replace(",", ""))
         except ValueError:
+            conn.rollback()
             return err(f"숫자가 아닌 값이 있어요: {v}")
         if q < 0:
+            conn.rollback()
             return err("사용량은 0 이상이어야 해요.")
+        old = conn.execute("SELECT qty FROM psy_usage WHERE code=? AND date=?", (code, day)).fetchone()
+        if bad_unit(q) and not (old and abs(old["qty"] - q) < 1e-9):  # 이미 저장돼 있던 값은 그대로 둠
+            conn.rollback()
+            g = db.one("SELECT name FROM drugs WHERE code=?", (code,))
+            return err(f"{importers.short_name(g['name']) if g else ''} {bad_unit(q)}")
         conn.execute("""INSERT INTO psy_usage(code, date, qty, staff, created_at) VALUES (?,?,?,?,?)
                         ON CONFLICT(code, date) DO UPDATE SET qty=excluded.qty, staff=excluded.staff, created_at=excluded.created_at""",
                      (code, day, q, staff, db.now()))
@@ -881,6 +888,14 @@ def drug_update(code):
     return ok()
 
 
+def bad_unit(qty):
+    """설정의 최소 단위에 안 맞는 수량이면 안내 문구, 맞으면 None."""
+    u = db.get_setting("min_unit") or "0.5"
+    if abs(qty / float(u) - round(qty / float(u))) < 1e-6:
+        return None
+    return f"{qty:g}: {u} 단위로 적어 주세요. (단위는 설정 → 기본값에서 바꿀 수 있어요)"
+
+
 def record_stock(code, qty, on_date=None):
     """실사·재고 보정: 기록을 남기고 그 수량을 그날(기본 오늘) 진료 마감 기준 재고로 다시 잡음."""
     on_date = on_date or db.today()
@@ -892,7 +907,10 @@ def record_stock(code, qty, on_date=None):
 def drug_stock(code):
     """향정 실사 또는 재고 보정: 그 수량을 기준 재고로 다시 잡음."""
     j = request.get_json()
-    record_stock(code, float(str(j["qty"]).replace(",", "")))
+    qty = float(str(j["qty"]).replace(",", ""))
+    if bad_unit(qty):
+        return err(bad_unit(qty))
+    record_stock(code, qty)
     return ok()
 
 
@@ -906,6 +924,14 @@ def drug_stock_bulk():
             return err("기준일은 오늘이나 지난 날짜여야 해요.")
     except ValueError:
         return err("기준일 형식이 맞지 않아요.")
+    for it in j.get("items", []):  # 하나라도 안 맞으면 저장 전에 멈춤
+        try:
+            bad = bad_unit(float(it["qty"]))
+        except (TypeError, ValueError, KeyError):
+            continue
+        if bad:
+            g = db.one("SELECT name FROM drugs WHERE code=?", (it.get("code"),))
+            return err(f"{importers.short_name(g['name']) if g else ''} {bad}")
     n = 0
     for it in j.get("items", []):
         try:
@@ -1036,8 +1062,41 @@ def upload():
                                           WHERE nl.ws_id=li.ws_id AND nl.ledger_name=ll.name AND nl.code='-')""")["n"]
     logs = db.q("SELECT * FROM import_log ORDER BY id DESC LIMIT 15")
     watch = {k: db.get_setting(k) for k in ("watch_dir", "watch_mode", "watch_day", "watch_time", "watch_last")}
-    return render_template("upload.html", imports=imports, nxt=nxt, ledgers=ledgers, ws=wholesalers(),
+    points = undo.points()
+    return render_template("upload.html", undo_data={"points": points, "hasPw": bool(db.get_setting("report_pw"))}, imports=imports, nxt=nxt, ledgers=ledgers, ws=wholesalers(),
                            catalog_n=cat, unmatched=unmatched, logs=logs, watch=watch, weekdays=autoimport.WEEKDAYS)
+
+
+@bp.post("/api/usage/undo_preview")
+def usage_undo_preview():
+    try:
+        return ok(**undo.preview(int(request.get_json()["id"])))
+    except ValueError as e:
+        return err(str(e))
+
+
+@bp.post("/api/usage/undo")
+def usage_undo():
+    j = request.get_json()
+    pw = db.get_setting("report_pw")
+    if not pw:
+        return err("설정에서 리포트 비밀번호(원장 비밀번호)를 먼저 정해 주세요.")
+    if not check_password_hash(pw, j.get("pw") or ""):
+        return err("원장 비밀번호가 맞지 않아요.")
+    try:
+        undo.undo(int(j["id"]))
+    except ValueError as e:
+        return err(str(e))
+    return ok()
+
+
+@bp.post("/api/usage/undo_cancel")
+def usage_undo_cancel():
+    try:
+        undo.cancel()
+    except ValueError as e:
+        return err(str(e))
+    return ok()
 
 
 @bp.post("/upload/auto")
@@ -1068,6 +1127,7 @@ def upload_stats():
         r = importers.import_stats(f.read(), f.filename, start, end, replace=bool(request.form.get("replace")))
         flash(f"{start} ~ {end} 사용량 {r['count']}품목을 반영했어요." + (f" 새 약 {r['added']}개가 '신규'로 추가됐어요." if r["added"] else ""), "ok")
     except Exception as e:
+        db.connect().rollback()  # 반영하다 멈췄으면 하나도 남기지 않음
         flash(str(e), "error")
     return redirect(url_for("main.upload"))
 
@@ -1533,6 +1593,8 @@ def settings_post(action):
         elif action == "general":
             db.set_setting("clinic_name", f.get("clinic_name", "").strip())
             db.set_setting("default_days", str(int(f.get("default_days") or 21)))
+            if f.get("min_unit") in ("1", "0.5", "0.25"):
+                db.set_setting("min_unit", f["min_unit"])
             flash("저장했어요.", "ok")
         elif action == "staff_add":
             n = f.get("name", "").strip()

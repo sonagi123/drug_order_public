@@ -57,6 +57,7 @@ def process(files, ws_id=None, replace=False):
                             + (f", 같은 기간 예전 줄 {r['replaced']}개는 새 파일로 바꿈" if r["replaced"] else "")
                             + (f", 약 연결 필요 {len(r['unmatched'])}개" if r["unmatched"] else "")))
         except Exception as e:
+            db.connect().rollback()  # 반영하다 멈췄으면 하나도 남기지 않음
             out.append((name, "error", str(e)))
     return out
 

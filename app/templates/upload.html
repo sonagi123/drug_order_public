@@ -72,6 +72,16 @@
     <p class="muted small" style="margin:0;line-height:1.6">여러 달 파일을 한 번에 골라도 돼요. 원장에서 포장단위·실제 매입가·향정 여부를 읽어요. 도매상마다 양식이 달라서, 읽지 못하는 양식이면 읽지 못했다고 알려드려요(원장이 없어도 입고 기준으로 금액이 계산돼요).</p>
   </form>
 </div>
+<section class="card" id="undo" style="overflow:hidden">
+  <div class="pad" style="display:flex;flex-direction:column;gap:6px"><h2>처방 통계 되돌리기</h2>
+    <p class="muted" style="margin:0;line-height:1.6">파일을 잘못 올렸을 때, 그 파일을 반영하기 직전으로 <b>처방 통계만</b> 돌려놓아요. 최근 10번까지 보관해요. 향정 수기 기록·입고·재고 입력·주문은 그대로예요.</p></div>
+  <div id="undoBar"></div>
+  <div class="scroll"><table style="min-width:760px">
+    <thead><tr><th>반영한 때</th><th>통계 기간</th><th class="r">품목</th><th>바뀐 이전 통계</th><th></th></tr></thead>
+    <tbody id="undoRows"></tbody>
+  </table></div>
+  <p class="muted small" style="margin:0;padding:12px 16px;border-top:1px solid var(--line2);line-height:1.6">아래쪽 줄로 되돌리면 그 위에 있는 파일들도 함께 빠져요. 자동 읽기로 읽은 원본은 그 폴더의 '읽음' 안에 남아 있어서, 바른 파일은 꺼내서 다시 넣으면 돼요.</p>
+</section>
 <section class="card" style="overflow:hidden">
   <div class="pad" style="border-bottom:1px solid var(--line)"><h2>최근 읽기 기록</h2></div>
   <div class="scroll"><table style="min-width:720px">
@@ -101,6 +111,55 @@
 {% endblock %}
 {% block script %}
 <script>
+// ---- 처방 통계 되돌리기 ----
+const UN = {{ undo_data|tojson }};
+const sd = s => String(s || '').replace(/\d{4}-(\d\d)-(\d\d)/g, '$1/$2').replace(/~/g, ' ~ ');
+const atTxt = p => sd(p.at).slice(0, 11);
+(function () {
+  const gone = UN.points.filter(p => p.undone);
+  if (gone.length) document.getElementById('undoBar').innerHTML = `<div class="flash ok row between" style="margin:0 16px 14px"><span><b>${atTxt(gone[gone.length - 1])} 반영 직전으로 되돌린 상태예요.</b> 파일을 새로 올리기 전까지는 취소할 수 있어요.</span><button class="outline" onclick="undoCancel(this)">되돌리기 취소</button></div>`;
+  document.getElementById('undoRows').innerHTML = UN.points.map(p => `<tr class="${p.undone ? 'zero' : ''}"><td style="white-space:nowrap"><b>${atTxt(p)}</b><div class="muted small" style="white-space:normal;word-break:break-all">${esc(p.filename)}</div></td>
+    <td style="white-space:nowrap">${sd(p.start)} ~ ${sd(p.end)}</td><td class="r">${p.n}</td><td>${p.old ? '<span class="muted small">알 수 없음 (기능이 생기기 전에 올림)</span>' : sd(p.replaced) || '없음'}</td>
+    <td class="r">${p.undone ? '<b style="color:var(--amb)">되돌려서 빠짐</b>' : `<button onclick="undoAsk(${p.id},this)">이 파일 반영 직전으로</button>`}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">처방 통계를 올리면 여기에 나와요.</td></tr>';
+})();
+async function undoAsk(id, btn) {
+  btn.disabled = true;
+  const j = await post('/api/usage/undo_preview', { id }).catch(() => (toast('서버에 연결하지 못했어요.'), {}));
+  btn.disabled = false;
+  if (!j.ok) return;
+  const p = UN.points.find(x => x.id === id), line = r => `<div class="row between" style="padding:9px 14px;border-top:1px solid var(--line2);flex-wrap:nowrap"><span>${esc(r.name)}</span><span style="white-space:nowrap"><span class="muted">${fmt(r.a)}</span> → <b>${fmt(r.b)}${esc(r.unit)}</b></span></div>`;
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:20;display:flex;align-items:center;justify-content:center;padding:16px';
+  box.innerHTML = `<form class="card pad" role="dialog" aria-modal="true" aria-label="처방 통계 되돌리기" style="width:min(620px,100%);max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:14px">
+    <h2 style="font-size:19px">${atTxt(p)} 반영 직전으로 되돌릴까요?</h2>
+    <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 14px;line-height:1.5">
+      <span class="muted">빠지는 통계</span><b>${j.out.map(sd).join(', ') || '없음'}</b>
+      <span class="muted">살아나는 통계</span><b>${j.back.map(sd).join(', ') || '없음'}</b>
+      <span class="muted">그대로인 것</span><span>향정 수기 기록, 입고, 재고 입력, 주문</span></div>
+    ${p.old ? '<div class="note">되돌리기 기능이 생기기 전에 올린 파일이에요. 이 파일 때문에 지워진 이전 통계가 있었다면 살아나지 않으니, 그 기간의 바른 파일을 다시 올려주세요.</div>' : ''}
+    <div style="border:1px solid var(--line);border-radius:10px"><div style="padding:9px 14px;background:#F8FAF9;border-radius:10px 10px 0 0"><b>재고가 바뀌는 약 ${j.rows.length}개</b> <span class="muted small">많이 바뀌는 순서</span></div>
+      ${j.rows.slice(0, 4).map(line).join('')}${j.rows.length > 4 ? `<details><summary style="padding:9px 14px;border-top:1px solid var(--line2);cursor:pointer;color:var(--g)">나머지 ${j.rows.length - 4}개 보기</summary>${j.rows.slice(4).map(line).join('')}</details>` : ''}</div>
+    ${UN.hasPw ? '<label class="f">원장 비밀번호<input type="password" name="pw" autocomplete="off" required></label>' : '<div class="note">되돌리려면 먼저 <a href="{{ url_for('main.settings') }}#pw">설정에서 리포트 비밀번호(원장 비밀번호)</a>를 정해 주세요.</div>'}
+    <div class="row" style="justify-content:flex-end"><button type="button" data-x>닫기</button>${UN.hasPw ? '<button class="primary" data-go>되돌리기</button>' : ''}</div></form>`;
+  const close = () => { box.remove(); document.removeEventListener('keydown', key); btn.focus(); }, key = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', key);
+  box.querySelector('[data-x]').onclick = close;
+  box.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const go = box.querySelector('[data-go]'); if (!go || go.disabled) return;
+    go.disabled = true;
+    const r = await post('/api/usage/undo', { id, pw: e.target.pw.value }).catch(() => (toast('서버에 연결하지 못했어요.'), {}));
+    if (r.ok) { location.hash = 'undo'; location.reload(); } else go.disabled = false;
+  };
+  document.body.appendChild(box);
+  (box.querySelector('input') || box.querySelector('[data-x]')).focus();
+}
+async function undoCancel(btn) {
+  btn.disabled = true;
+  const r = await post('/api/usage/undo_cancel').catch(() => (toast('서버에 연결하지 못했어요.'), {}));
+  if (r.ok) { location.hash = 'undo'; location.reload(); } else btn.disabled = false;
+}
 function picked(inp) {
   const n = [...inp.files].map(f => f.name);
   document.getElementById('dropNames').textContent = n.length ? n.join(', ') : '';

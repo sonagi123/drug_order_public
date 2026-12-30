@@ -4,8 +4,8 @@ function esc(s) {
 }
 function fmt(n, d) {
   if (n == null || isNaN(n)) return '—';
-  // 자릿수를 안 주면 정수는 그대로, 반알 같은 소수는 한 자리까지 (예: 1012.5)
-  if (d === undefined) return Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+  // 자릿수를 안 주면 정수·반알·1/4알은 그대로(예: 100.25), 그 밖의 소수는 한 자리까지
+  if (d === undefined) return Number(n).toLocaleString('ko-KR', { maximumFractionDigits: Math.abs(n * 4 - Math.round(n * 4)) < 1e-6 ? 2 : 1 });
   return Number(n).toLocaleString('ko-KR', { maximumFractionDigits: d, minimumFractionDigits: d });
 }
 function won(n) { return n == null ? '—' : Math.round(n).toLocaleString('ko-KR') + '원'; }

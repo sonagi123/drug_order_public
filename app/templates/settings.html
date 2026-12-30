@@ -48,6 +48,12 @@
         <label class="f grow">병원 이름<input name="clinic_name" value="{{ s.clinic_name }}"></label>
         <label class="f">목표 제안 기본 일수<input name="default_days" type="number" min="1" value="{{ s.default_days }}" style="width:100px"></label>
       </div>
+      <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:#55605D" role="radiogroup" aria-label="약을 세는 최소 단위">약을 세는 최소 단위
+        <div class="row" style="gap:18px;color:var(--ink);font-size:15px">
+          {% for v, t in (('1', '1정'), ('0.5', '0.5정 (반 알)'), ('0.25', '0.25정 (1/4알)')) %}
+          <label class="row" style="gap:6px;min-height:40px;cursor:pointer"><input type="radio" name="min_unit" value="{{ v }}" {{ 'checked' if s.min_unit == v }} style="width:18px;height:18px"> {{ t }}</label>{% endfor %}
+        </div>
+        <span class="muted small">재고나 향정 사용량을 적을 때 이 단위에 안 맞는 숫자는 저장하지 않고 알려줘요. 바꿔도 이미 저장된 숫자는 그대로예요.</span></div>
       <div><button class="primary">저장</button></div>
     </form>
   </div>
