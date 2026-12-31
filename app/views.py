@@ -96,7 +96,7 @@ def tour_steps():
          "done": most("p")},
         {"k": "target", "t": "목표 재고", "d": "[빈 목표에 제안값 일괄 적용] → 3주치 목표가 들어가요.", "href": url_for("main.drugs") + "#f=target",
          "done": most("t")},
-        {"k": "stock", "t": "지금 재고 입력", "d": "통 + 낱알로 적고, 기준일은 센 날(아침에 셌으면 전날).", "href": url_for("main.drugs") + "#stock",
+        {"k": "stock", "t": "지금 재고 입력", "d": "통 + 낱알로 적고, 저장할 때 언제 센 숫자인지 골라요.", "href": url_for("main.drugs") + "#stock",
          "done": n > 0 and (act["b"] or 0) > 0},
         {"k": "qr", "t": "폰·태블릿 접속", "d": "설정 → 접속 주소의 QR을 찍고 홈 화면에 추가해요.", "href": st,
          "done": g("tour_qr") == "1", "manual": "qr", "btn": "접속해 봤어요"},
@@ -709,7 +709,8 @@ def api_psy_base_morning():
     codes = [g["code"] for g in _psy_drugs() if g["base_date"] == day]
     conn = db.connect()
     for c in codes:
-        conn.execute("UPDATE drugs SET base_date=? WHERE code=?", (prev, c))
+        q = calc.morning_base(c, db.one("SELECT base_qty FROM drugs WHERE code=?", (c,))["base_qty"], day)[0]
+        conn.execute("UPDATE drugs SET base_qty=?, base_date=? WHERE code=?", (q, prev, c))
         conn.execute("UPDATE counts SET date=? WHERE code=? AND date=?", (prev, c, day))
     conn.commit()
     return ok(count=len(codes))
@@ -896,11 +897,28 @@ def bad_unit(qty):
     return f"{qty:g}: {u} 단위로 적어 주세요. (단위는 설정 → 기본값에서 바꿀 수 있어요)"
 
 
-def record_stock(code, qty, on_date=None):
-    """실사·재고 보정: 기록을 남기고 그 수량을 그날(기본 오늘) 진료 마감 기준 재고로 다시 잡음."""
+def record_stock(code, qty, on_date=None, before=False):
+    """실사·재고 보정: 기록을 남기고 그 수량을 그날(기본 오늘) 진료 마감 기준 재고로 다시 잡음.
+    before=True면 오늘 진료 전에 센 숫자 → 오늘 처방부터 빠지게 전날 마감 기준으로."""
     on_date = on_date or db.today()
+    if before:
+        base, on_date = calc.morning_base(code, qty, db.today())
+        db.run("INSERT INTO counts(code, date, qty, created_at) VALUES (?,?,?,?)", (code, on_date, qty, db.now()))
+        calc.set_base(code, base, on_date)
+        return
     db.run("INSERT INTO counts(code, date, qty, created_at) VALUES (?,?,?,?)", (code, on_date, qty, db.now()))
     calc.set_base(code, qty, on_date)
+
+
+def _count_day(j):
+    """재고를 센 날 → (날짜, 오류 문구)"""
+    day = (j.get("date") or "").strip() or db.today()
+    try:
+        if date.fromisoformat(day) > date.fromisoformat(db.today()):
+            return None, "센 날은 오늘이나 지난 날짜여야 해요."
+    except ValueError:
+        return None, "날짜 형식이 맞지 않아요."
+    return day, None
 
 
 @bp.post("/api/drug/<code>/stock")
@@ -910,20 +928,20 @@ def drug_stock(code):
     qty = float(str(j["qty"]).replace(",", ""))
     if bad_unit(qty):
         return err(bad_unit(qty))
-    record_stock(code, qty)
-    return ok()
+    on_date, e = _count_day(j)
+    if e:
+        return err(e)
+    record_stock(code, qty, on_date, before=j.get("when") == "before")
+    return ok(est=next((r["est"] for r in calc.drug_rows(True) if r["code"] == code), None))
 
 
 @bp.post("/api/drugs/stock_bulk")
 def drug_stock_bulk():
-    """재고 일괄 입력: {date: 기준일(그날 진료 끝난 뒤), items: [{code, qty(정)}]}."""
+    """재고 일괄 입력: {when: 'before'(오늘 진료 전) 또는 date: 센 날(그날 진료 끝난 뒤), items: [{code, qty(정)}]}."""
     j = request.get_json()
-    on_date = (j.get("date") or "").strip() or db.today()
-    try:
-        if date.fromisoformat(on_date) > date.fromisoformat(db.today()):
-            return err("기준일은 오늘이나 지난 날짜여야 해요.")
-    except ValueError:
-        return err("기준일 형식이 맞지 않아요.")
+    on_date, e = _count_day(j)
+    if e:
+        return err(e)
     for it in j.get("items", []):  # 하나라도 안 맞으면 저장 전에 멈춤
         try:
             bad = bad_unit(float(it["qty"]))
@@ -940,7 +958,7 @@ def drug_stock_bulk():
             continue
         if qty < 0 or not db.one("SELECT 1 FROM drugs WHERE code=?", (it["code"],)):
             continue
-        record_stock(it["code"], qty, on_date)
+        record_stock(it["code"], qty, on_date, before=j.get("when") == "before")
         n += 1
     return ok(count=n)
 

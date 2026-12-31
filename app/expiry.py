@@ -390,7 +390,8 @@ def api_expiry_act():
         est = {r["code"]: r["est"] for r in calc.drug_rows()}
         for r in sel:
             if est.get(r["code"]) is not None:
-                calc.set_base(r["code"], max(0.0, est[r["code"]] - r["left"]))
+                # 기준일은 그대로 두고 수량만 뺌 (오늘로 다시 잡으면 오늘 처방이 안 빠짐)
+                db.run("UPDATE drugs SET base_qty=base_qty-? WHERE code=?", (max(0.0, min(r["left"], est[r["code"]])), r["code"]))
                 est[r["code"]] = max(0.0, est[r["code"]] - r["left"])
             db.run(f"UPDATE boxes SET status='gone', note=?, done_at=?, units_gone=CASE WHEN id=? THEN ? ELSE 0 END WHERE id IN ({','.join('?' * len(r['ids']))})",
                    (note, db.now(), r["ids"][0], r["left"], *r["ids"]))

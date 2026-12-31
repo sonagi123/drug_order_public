@@ -198,6 +198,13 @@ def set_base(code, qty, on_date=None):
     db.run("UPDATE drugs SET base_qty=?, base_date=? WHERE code=?", (qty, on_date or db.today(), code))
 
 
+def morning_base(code, qty, day):
+    """그날 진료 전에 센 재고 → 전날 마감 기준 (수량, 전날). 그날 이미 입고로 기록된 약은 센 숫자에 들어 있으니 미리 뺌(두 번 더해지지 않게)."""
+    got = db.one("""SELECT COALESCE(SUM(packs*pack),0) AS n FROM receipts
+                    WHERE date=? AND (code=? OR code IN (SELECT code FROM drugs WHERE alias_of=?))""", (day, code, code))["n"]
+    return qty - got, (d(day) - timedelta(days=1)).isoformat()
+
+
 def merge_duplicates():
     """청구코드가 같은 약(같은 제품, eghis 코드만 다름)을 하나로 합침."""
     groups = {}

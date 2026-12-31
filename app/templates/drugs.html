@@ -53,8 +53,7 @@
 <div class="card pad" id="stockBar" style="display:none;position:sticky;top:8px;z-index:5;flex-wrap:wrap;gap:10px;align-items:center;border:2px solid var(--g)">
   <b>재고 일괄 입력</b>
   <span class="muted small">통 칸과 정(낱알) 칸에 나눠 적으면 합쳐서 저장해요. 예: 3통 + 20정</span>
-  <label class="row" style="gap:6px"><span class="muted small">기준일</span><input type="date" class="sdate" onchange="setSdate(this.value)" style="padding:6px 8px"></label>
-  <span class="muted small sdateHelp"></span>
+  <span class="muted small">언제 센 숫자인지는 저장할 때 물어봐요.</span>
   <span class="grow"></span>
   <span class="muted small" id="stockCount"></span>
   <button onclick="clearStock()">입력 지우기</button>
@@ -67,10 +66,6 @@
 </div>
 <div class="row" id="wsFilter" style="gap:6px"></div>
 <div class="card pad hide-m bulkbar" id="bulkBar" style="display:none"></div>
-<section class="card pad m-only" id="mDate">
-  <label class="row" style="gap:8px;flex-wrap:nowrap"><b style="white-space:nowrap">기준일</b><input type="date" class="sdate" onchange="setSdate(this.value)" style="flex:1;font-size:16px;min-height:44px"></label>
-  <div class="muted small sdateHelp" style="margin-top:6px"></div>
-</section>
 <section class="card m-only" id="mList"></section>
 <div class="m-only m-savebar" id="mSave">
   <span id="mCount" class="muted small">아직 입력 없음</span>
@@ -94,14 +89,14 @@
 const D = {{ data|tojson }};
 const MOBILE = matchMedia('(max-width:640px)').matches;
 const TODAY = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-const S = { f: 'all', ws: 'all', sel: {}, addTab: 'search', mode: MOBILE ? 'stock' : 'edit', stock: {}, sdate: TODAY };
+const S = { f: 'all', ws: 'all', sel: {}, addTab: 'search', mode: MOBILE ? 'stock' : 'edit', stock: {} };
 // 저장 전 입력값은 이 기기에 임시로 보관 (새로고침해도 남게)
 const DRAFT = 'drugStockDraft';
 // 재고 입력값: S.stock[code] = { p: 통, u: 정(낱알) }  — 둘 다 적으면 합침
 const blank = v => String(v ?? '').trim() === '';
 const filled = v => v && (!blank(v.p) || !blank(v.u));
 function stkOf(code) { return S.stock[code] || { p: '', u: '' }; }
-function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify({ v: 2, stock: S.stock, sdate: S.sdate })); } catch (e) {} }
+function saveDraft() { try { localStorage.setItem(DRAFT, JSON.stringify({ v: 2, stock: S.stock })); } catch (e) {} }
 function loadDraft() {
   try {
     const d = JSON.parse(localStorage.getItem(DRAFT) || 'null');
@@ -110,7 +105,6 @@ function loadDraft() {
     }
     if (d && d.stock && Object.values(d.stock).some(filled)) {
       S.stock = d.stock; S.mode = 'stock';
-      if (d.sdate && d.sdate <= TODAY) S.sdate = d.sdate;
       return true;
     }
   } catch (e) {}
@@ -121,14 +115,33 @@ function sdateLabel(v) {
   const dt = new Date(v + 'T00:00:00'), w = '일월화수목금토'[dt.getDay()];
   return `${dt.getMonth() + 1}월 ${dt.getDate()}일(${w})`;
 }
-function setSdate(v) {
-  if (!v || v > TODAY) { toast('기준일은 오늘이나 지난 날짜로 골라주세요.'); v = TODAY; }
-  S.sdate = v; showSdate(); saveDraft();
-}
-function showSdate() {
-  document.querySelectorAll('input.sdate').forEach(el => { el.value = S.sdate; el.max = TODAY; });
-  const t = `${S.sdate === TODAY ? '오늘' : sdateLabel(S.sdate)} 진료가 끝난 뒤 남은 수량으로 적어주세요. 다음 날부터의 처방·입고만 빼고 더해요.`;
-  document.querySelectorAll('.sdateHelp').forEach(el => el.textContent = t);
+// 언제 센 숫자인지 묻기 → { when: 'before' } | { date } | null(취소)
+function askWhen(title) {
+  return new Promise(done => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:20;display:flex;align-items:center;justify-content:center;padding:16px';
+    const big = 'width:100%;text-align:left;min-height:64px;padding:12px 16px;border:2px solid var(--g);line-height:1.5';
+    box.innerHTML = `<div class="card pad" role="dialog" aria-modal="true" aria-label="언제 센 숫자인지 고르기" style="width:min(440px,100%);max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:12px">
+      <div><div class="muted">${esc(title)}</div><h2 style="font-size:20px;margin-top:4px">언제 센 숫자예요?</h2></div>
+      <button data-w="before" style="${big}"><b style="font-size:17px">오늘 진료 전</b><br><span class="muted small">오늘 처방부터 빠져요</span></button>
+      <button data-w="after" style="${big}"><b style="font-size:17px">오늘 진료 끝나고</b><br><span class="muted small">다음 날 처방부터 빠져요</span></button>
+      <details><summary style="cursor:pointer;padding:6px 0">지난 날에 셌어요</summary><div class="row" style="gap:8px;padding-top:8px"><input type="date" max="${TODAY}" aria-label="센 날" style="font-size:16px;min-height:44px"><button data-w="date">이날 진료 끝난 뒤로 저장</button></div></details>
+      <div class="muted small" style="line-height:1.6">진료 중간에 세면 그날 하루가 조금 어긋날 수 있어요. 오늘 들어온 약이 있으면 그 약까지 포함해서 세어 주세요.</div>
+      <div class="row" style="justify-content:flex-end"><button data-w="">취소</button></div></div>`;
+    const end = v => { box.remove(); document.removeEventListener('keydown', key); done(v); }, key = e => { if (e.key === 'Escape') end(null); };
+    document.addEventListener('keydown', key);
+    box.onclick = e => {
+      const b = e.target.closest('[data-w]'); if (!b) return;
+      if (b.dataset.w === 'date') {
+        const v = box.querySelector('input').value;
+        if (!v || v > TODAY) { toast('센 날을 오늘이나 지난 날짜로 골라주세요.'); return; }
+        return end({ date: v });
+      }
+      end({ before: { when: 'before' }, after: { date: TODAY } }[b.dataset.w] || null);
+    };
+    document.body.appendChild(box);
+    box.querySelector('[data-w]').focus();
+  });
 }
 function setStk(code, part, v) {
   const o = { ...stkOf(code), [part]: v };
@@ -190,11 +203,17 @@ async function quickStock(box) {
   const q = Math.round((num(pv) * (r.pack || 0) + num(uv)) * 1000) / 1000;  // 반알·1/4알 그대로
   if (isNaN(q) || q < 0) { toast('숫자만 적어주세요. 예: 3통 + 20'); return; }
   box.dataset.busy = '1';
-  const j = await post('/api/drug/' + encodeURIComponent(code) + '/stock', { qty: q });
-  delete box.dataset.busy;
+  let j;
+  try {
+    // 여러 약을 이어서 고칠 때 매번 묻지 않게 10분 동안은 같은 답을 씀
+    const w = S.when && Date.now() - S.whenAt < 600000 ? S.when : await askWhen(`${r.name} ${fmt(q)}${r.unit}`);
+    if (!w) { box.querySelectorAll('input').forEach(i => i.value = ''); toast('저장하지 않았어요.'); return; }
+    j = await post('/api/drug/' + encodeURIComponent(code) + '/stock', { qty: q, ...w });
+    if (j.ok) { S.when = w; S.whenAt = Date.now(); }
+  } catch (e) { toast('서버에 연결하지 못했어요.'); return; } finally { delete box.dataset.busy; }
   if (!j.ok) return;
-  r.est = q; r.daysLeft = r.daily > 0 ? q / r.daily : null;
-  toast(`${r.name} 재고를 ${fmt(q)}${r.unit}${r.pack ? ` (${fmt(q / r.pack, 1)}통)` : ''}으로 맞췄어요.`);
+  r.est = j.est; r.daysLeft = r.daily > 0 && r.est != null ? r.est / r.daily : null;
+  toast(`${r.name} ${fmt(q)}${r.unit} 저장 · ${S.when.when ? '오늘 진료 전에 셈, 오늘 처방부터 빠져요' : (S.when.date === TODAY ? '오늘' : sdateLabel(S.when.date)) + ' 진료 끝나고 셈, 다음 날 처방부터 빠져요'}`);
   const tr = document.getElementById('r_' + code); if (tr) tr.outerHTML = rowHtml(r);
 }
 function stockRowHtml(r) {
@@ -221,7 +240,7 @@ function countStock() {
 }
 function clearStock() {
   if (Object.values(S.stock).some(filled) && !confirm('입력한 값을 모두 지울까요?')) return;
-  S.stock = {}; S.sdate = TODAY; dropDraft(); render();
+  S.stock = {}; dropDraft(); render();
 }
 window.addEventListener('beforeunload', e => {
   if (!S.selfReload && Object.values(S.stock).some(filled)) { e.preventDefault(); e.returnValue = ''; }
@@ -241,8 +260,9 @@ async function saveStock() {
   }
   if (bad.length) { toast('숫자가 아닌 칸이 있어요: ' + bad.slice(0, 3).join(', ')); return; }
   if (!items.length) { toast('입력한 재고가 없어요.'); return; }
-  if (!confirm(`${items.length}개 약의 재고를 ${S.sdate === TODAY ? '오늘' : sdateLabel(S.sdate)} 진료 마감 기준으로 맞출까요?`)) return;
-  const j = await post('/api/drugs/stock_bulk', { items, date: S.sdate });
+  const w = await askWhen(`${items.length}개 약의 재고를 저장할게요`);
+  if (!w) return;
+  const j = await post('/api/drugs/stock_bulk', { items, ...w });
   if (j.ok) { toast(`${j.count}개 약의 재고를 저장했어요.`); S.stock = {}; dropDraft(); setTimeout(() => reloadPage(), 800); }
 }
 function pass(r) {
@@ -269,7 +289,7 @@ function render() {
   const stockMode = S.mode === 'stock';
   document.getElementById('stockBar').style.display = stockMode && !MOBILE ? 'flex' : 'none';
   document.getElementById('thead').innerHTML = stockMode ? '<tr><th>약품</th><th>포장</th><th class="r">지금 추정 재고</th><th>실제 재고: 통 + 낱알 (Enter = 다음 칸)</th></tr>' : HEAD_EDIT;
-  countStock(); showSdate();
+  countStock();
   const v = D.rows.filter(pass);
   if (MOBILE) {
     const byName = [...v].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
